@@ -1,0 +1,652 @@
+import type {
+  CaptureTargetModule,
+  ExpenseCategory,
+  ParsedCaptureItem,
+  TaskCategory,
+  UrgencyLevel,
+} from '../types/models';
+import { addDaysISO, formatISO, pad2, todayISO } from '../utils/dates';
+import { parseMoneyToken } from '../utils/currency';
+
+function stripAccents(str: string): string {
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function makeId(idx: number): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `cap-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  domingo: 0,
+  lunes: 1,
+  martes: 2,
+  miercoles: 3,
+  jueves: 4,
+  viernes: 5,
+  sabado: 6,
+};
+
+const MONTH_MAP: Record<string, number> = {
+  enero: 0,
+  febrero: 1,
+  marzo: 2,
+  abril: 3,
+  mayo: 4,
+  junio: 5,
+  julio: 6,
+  agosto: 7,
+  septiembre: 8,
+  setiembre: 8,
+  octubre: 9,
+  noviembre: 10,
+  diciembre: 11,
+};
+
+const ACTION_STARTER_RE =
+  /^(comprar|pagar|reunion|reunión|cita|entrega|llamar|hacer|ir|revisar|enviar|sacar|llevar|limpiar|organizar|estudiar|trabajar|agendar|programar|recordar|cobrar|abonar|ahorrar|recibo|factura|almuerzo|cena|desayuno|consulta|clase|entrevista|medico|médico|veterinario|pasear|bajar|subir|escribir|arreglar|reparar|sueldo|nomina|nómina|ingreso|gaste|gasté|pague|pagué|compre|compré|quiero|deseo|debo|renovar|depositar|transferir)\b/i;
+
+const NOUN_PAIR_LEFT_RE = /\b(agua|luz|gas|internet|comida|aseo|pan|leche|carne|cafe|café|frutas|verduras|perros|perritas|gatos|gato|gatitos|casa|oficina)$/i;
+
+/**
+ * Splits a natural-language Spanish quick-capture message into distinct actionable items
+ * without breaking formatted numbers (45.000, 12,50), times (a.m./p.m.), or tight noun pairs.
+ */
+export function splitQuickCaptureText(input: string): string[] {
+  const normalized = input.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  // Temporarily protect a.m. / p.m. and numeric separators
+  let safe = normalized
+    .replace(/\b(a)\.\s*(m)\./gi, '$1__DOT__$2__DOT__')
+    .replace(/\b(p)\.\s*(m)\./gi, '$1__DOT__$2__DOT__')
+    .replace(/(\d)\.(\d)/g, '$1__NUMDOT__$2')
+    .replace(/(\d),(\d)/g, '$1__NUMCOMMA__$2');
+
+  // Split on explicit delimiters: newlines, semicolons, periods, commas
+  const coarseParts = safe
+    .split(/(?:\n+|;\s*|\.\s+|\.\s*$|,\s*)/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const finalParts: string[] = [];
+
+  for (const part of coarseParts) {
+    // Split on " además ", " también ", " y ", " e " cautiously
+    const tokens = part.split(/\s+(?:adem[aá]s|tambi[eé]n|luego|despu[eé]s)\s+/i);
+    for (const token of tokens) {
+      const subChunks = splitBySpanishConjunction(token.trim());
+      for (const sc of subChunks) {
+        const restored = sc
+          .replace(/^[\s\-•*]+/, '')
+          .replace(/[,;.\s]+$/, '')
+          .replace(/__DOT__/g, '.')
+          .replace(/__NUMDOT__/g, '.')
+          .replace(/__NUMCOMMA__/g, ',')
+          .trim();
+        if (restored.length >= 2) {
+          finalParts.push(restored);
+        }
+      }
+    }
+  }
+
+  return finalParts;
+}
+
+function splitBySpanishConjunction(chunk: string): string[] {
+  const re = /\s+(?:y|e)\s+/gi;
+  const parts: string[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = re.exec(chunk)) !== null) {
+    const left = chunk.slice(lastIndex, match.index).trim();
+    const right = chunk.slice(match.index + match[0].length).trim();
+
+    if (!left || !right) continue;
+
+    // Keep tight noun pairs like "pagar agua y luz" or "comida y agua de las perritas" together
+    const leftNorm = stripAccents(left);
+    const rightNorm = stripAccents(right);
+    const rightFirstWord = rightNorm.split(/\s+/)[0] || '';
+    const leftLooksLikeTightPair =
+      NOUN_PAIR_LEFT_RE.test(leftNorm) &&
+      !ACTION_STARTER_RE.test(right) &&
+      right.split(/\s+/).length <= 3 &&
+      !/\b(a las|el lunes|el martes|el miercoles|el miércoles|el jueves|el viernes|el sabado|el sábado|el domingo|mañana|\$)\b/i.test(
+        right
+      );
+
+    // Keep debt/repayment continuations together: "mi tío me debía 50.000 y ya me los pagó"
+    const isRepaymentContinuation =
+      /\b(?:me|nos)\s+(?:debia|debian|debio|debieron)\b/.test(leftNorm) &&
+      /\b(?:ya\s+)?(?:me|nos)\b/.test(rightNorm) &&
+      /\b(pago|pagaron|devolvio|devolvieron|transfirio|transfirieron|consigno|consignaron|dio|dieron|deposito|depositaron|saldo|saldaron|abono|abonaron|paso|pasaron|mando|mandaron|envio|enviaron)\b/.test(
+        rightNorm
+      );
+
+    const isObjectPronounContinuation = /^(?:ya\s+|ayer\s+|hoy\s+)?(?:me|nos)\s+(?:lo|la|los|las)\s+/.test(
+      rightNorm
+    );
+
+    // Don't split "hoy y mañana" or "lunes y martes"
+    const leftIsWeekday = Boolean(WEEKDAY_MAP[stripAccents(left.split(/\s+/).pop() || '')] !== undefined);
+    const rightIsWeekday = Boolean(WEEKDAY_MAP[rightFirstWord] !== undefined);
+
+    if (
+      leftLooksLikeTightPair ||
+      isRepaymentContinuation ||
+      isObjectPronounContinuation ||
+      (leftIsWeekday && rightIsWeekday)
+    ) {
+      continue;
+    }
+
+    // Split when right side starts an action, has a time/date/amount cue, or left has >= 2 words
+    const rightHasStrongCue =
+      ACTION_STARTER_RE.test(right) ||
+      /\$|\d{1,2}:\d{2}|\b(a las|pm|am|a\.m|p\.m|mañana|hoy|el\s+(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))\b/i.test(
+        right
+      );
+
+    if (rightHasStrongCue || left.split(/\s+/).length >= 3) {
+      parts.push(left);
+      lastIndex = match.index + match[0].length;
+    }
+  }
+
+  parts.push(chunk.slice(lastIndex).trim());
+  return parts.filter(Boolean);
+}
+
+function extractAmount(text: string): { amount?: number; matchedText?: string } {
+  // Priority 1: explicit currency symbol or code
+  const explicitRe =
+    /(?:(?:\$|€|s\/|cop|usd|mxn|eur|pen)\s*)(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(\s*(?:mil|mill[oó]n|k|m)\b)?/i;
+  const m1 = text.match(explicitRe);
+  if (m1) {
+    const token = `${m1[1]}${m1[2] || ''}`;
+    const value = parseMoneyToken(token);
+    if (value !== undefined) {
+      return { amount: value, matchedText: m1[0] };
+    }
+  }
+
+  // Priority 2: trailing currency/unit word (e.g. "45000 pesos", "20 mil", "15k", "80 dolares")
+  const unitRe =
+    /\b(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(mil|k|millones?|pesos|d[oó]lares|dolares|euros|soles|cop|usd|mxn|eur|pen)\b/i;
+  const m2 = text.match(unitRe);
+  if (m2) {
+    const unit = stripAccents(m2[2]);
+    const suffix = unit === 'mil' || unit === 'k' ? unit : unit.startsWith('millon') ? 'm' : '';
+    const value = parseMoneyToken(`${m2[1]}${suffix}`);
+    if (value !== undefined) {
+      return { amount: value, matchedText: m2[0] };
+    }
+  }
+
+  // Priority 3: large standalone formatted number (e.g. 45.000 or 120000) not part of date/time
+  const plainBigRe = /\b(\d{1,3}(?:\.\d{3})+|\d{4,})\b/;
+  const m3 = text.match(plainBigRe);
+  if (m3 && !/\b(202\d|203\d)\b/.test(m3[1])) {
+    const value = parseMoneyToken(m3[1]);
+    if (value !== undefined && value >= 100) {
+      return { amount: value, matchedText: m3[0] };
+    }
+  }
+
+  return {};
+}
+
+function extractTime(text: string): { time?: string; matchedText?: string } {
+  const norm = stripAccents(text);
+
+  // e.g. "a las 4:30 pm", "a las 4 pm", "4:30 p.m.", "a la 1 pm"
+  const m12 = norm.match(
+    /\b(?:a\s+las?\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?\s*m\.?|p\.?\s*m\.?|de\s+la\s+(?:manana|tarde|noche))\b/i
+  );
+  if (m12) {
+    let hour = Number(m12[1]);
+    const minute = Number(m12[2] || '0');
+    const suffix = m12[3].replace(/\s|\./g, '');
+    if (hour >= 1 && hour <= 12 && minute >= 0 && minute <= 59) {
+      const isPm = suffix.includes('pm') || suffix.includes('tarde') || suffix.includes('noche');
+      const isAm = suffix.includes('am') || suffix.includes('manana');
+      if (isPm && hour < 12) hour += 12;
+      if (isAm && hour === 12) hour = 0;
+      return { time: `${pad2(hour)}:${pad2(minute)}`, matchedText: m12[0] };
+    }
+  }
+
+  // e.g. "a las 16:00", "16:30", "08:15"
+  const m24 = norm.match(/\b(?:a\s+las?\s+)?([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (m24) {
+    return {
+      time: `${pad2(Number(m24[1]))}:${pad2(Number(m24[2]))}`,
+      matchedText: m24[0],
+    };
+  }
+
+  // e.g. "a las 4", "a la 1" (bare hour with "a las")
+  const mBare = norm.match(/\ba\s+las?\s+(\d{1,2})\b/);
+  if (mBare) {
+    let hour = Number(mBare[1]);
+    if (hour >= 1 && hour <= 23) {
+      // Heuristic: hours 1..6 after "a las" usually mean PM unless morning
+      if (hour >= 1 && hour <= 6) hour += 12;
+      return { time: `${pad2(hour)}:00`, matchedText: mBare[0] };
+    }
+  }
+
+  // Special phrases
+  if (/\bmediodia\b/.test(norm)) return { time: '12:00', matchedText: 'mediodia' };
+
+  return {};
+}
+
+function extractDate(
+  text: string,
+  referenceDate: Date
+): { date: string; hasExplicitDate: boolean; matchedText?: string } {
+  const today = todayISO(referenceDate);
+  const norm = stripAccents(text);
+
+  if (/\banteayer\b/.test(norm)) {
+    return { date: addDaysISO(today, -2), hasExplicitDate: true, matchedText: 'anteayer' };
+  }
+  if (/\bayer\b/.test(norm)) {
+    return { date: addDaysISO(today, -1), hasExplicitDate: true, matchedText: 'ayer' };
+  }
+  if (/\bpasado\s+manana\b/.test(norm)) {
+    return { date: addDaysISO(today, 2), hasExplicitDate: true, matchedText: 'pasado mañana' };
+  }
+  if (/\bmanana\b/.test(norm) && !/\bde\s+la\s+manana\b/.test(norm) && !/\ben\s+la\s+manana\b/.test(norm)) {
+    return { date: addDaysISO(today, 1), hasExplicitDate: true, matchedText: 'mañana' };
+  }
+  if (/\bhoy\b/.test(norm)) {
+    return { date: today, hasExplicitDate: true, matchedText: 'hoy' };
+  }
+
+  // "en 3 días" / "dentro de 5 dias"
+  const inDaysMatch = norm.match(/\b(?:en|dentro\s+de)\s+(\d{1,3})\s+dias?\b/);
+  if (inDaysMatch) {
+    const days = Number(inDaysMatch[1]);
+    if (Number.isFinite(days) && days > 0) {
+      return {
+        date: addDaysISO(today, days),
+        hasExplicitDate: true,
+        matchedText: inDaysMatch[0],
+      };
+    }
+  }
+
+  // "15 de enero"
+  const monthRegex = new RegExp(
+    `\\b(?:el\\s+)?(\\d{1,2})\\s+de\\s+(${Object.keys(MONTH_MAP).join('|')})(?:\\s+(?:de|del)\\s+(\\d{4}))?\\b`
+  );
+  const mm = norm.match(monthRegex);
+  if (mm) {
+    const day = Number(mm[1]);
+    const month = MONTH_MAP[mm[2]];
+    let year = mm[3] ? Number(mm[3]) : referenceDate.getFullYear();
+    const candidate = new Date(year, month, day);
+    if (!mm[3] && formatISO(candidate) < today) {
+      year += 1;
+    }
+    return {
+      date: formatISO(new Date(year, month, day)),
+      hasExplicitDate: true,
+      matchedText: mm[0],
+    };
+  }
+
+  // DD/MM or DD/MM/YYYY or DD-MM
+  const slashMatch = norm.match(/\b(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?\b/);
+  if (slashMatch) {
+    const day = Number(slashMatch[1]);
+    const month = Number(slashMatch[2]) - 1;
+    if (day >= 1 && day <= 31 && month >= 0 && month <= 11) {
+      let year = slashMatch[3]
+        ? Number(slashMatch[3].length === 2 ? `20${slashMatch[3]}` : slashMatch[3])
+        : referenceDate.getFullYear();
+      const candidate = new Date(year, month, day);
+      if (!slashMatch[3] && formatISO(candidate) < today) {
+        year += 1;
+      }
+      return {
+        date: formatISO(new Date(year, month, day)),
+        hasExplicitDate: true,
+        matchedText: slashMatch[0],
+      };
+    }
+  }
+
+  // Weekday names: "el jueves", "viernes", "proximo lunes"
+  const wdMatch = norm.match(
+    /\b(?:(?:el|para\s+el|este|proximo)\s+)?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/
+  );
+  if (wdMatch) {
+    const targetDay = WEEKDAY_MAP[wdMatch[1]];
+    const currentDay = referenceDate.getDay();
+    let delta = (targetDay - currentDay + 7) % 7;
+    if (delta === 0) delta = 7; // next occurrence
+    return {
+      date: addDaysISO(today, delta),
+      hasExplicitDate: true,
+      matchedText: wdMatch[0],
+    };
+  }
+
+  return { date: today, hasExplicitDate: false };
+}
+
+function detectUrgency(text: string): UrgencyLevel {
+  const norm = stripAccents(text);
+  if (
+    /\b(urgente|hoy\s+si\s+o\s+si|prioridad|importante|asap|impostergable|ahora\s+mismo|inmediato)\b/.test(
+      norm
+    )
+  ) {
+    return 'high';
+  }
+  return 'normal';
+}
+
+function matchCategoryScore<T extends { id: string; name: string; keywords: string[] }>(
+  norm: string,
+  cat: T
+): number {
+  let score = 0;
+  const nameNorm = stripAccents(cat.name);
+  if (nameNorm && norm.includes(nameNorm)) score += 3;
+
+  for (const kw of cat.keywords) {
+    const kwNorm = stripAccents(kw.trim());
+    if (!kwNorm) continue;
+    if (norm.includes(kwNorm)) {
+      score += kwNorm.length >= 5 ? 2 : 1;
+    }
+  }
+  return score;
+}
+
+function matchCategoryId<T extends { id: string; name: string; keywords: string[] }>(
+  text: string,
+  categories: T[],
+  fallbackId: string
+): string {
+  const norm = stripAccents(text);
+  let bestId = fallbackId;
+  let bestScore = 0;
+
+  for (const cat of categories) {
+    const score = matchCategoryScore(norm, cat);
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = cat.id;
+    }
+  }
+
+  return bestId;
+}
+
+/**
+ * Picks the smartest default category for a given target module so incoming money
+ * never accidentally falls back to "Servicios" and generic expenses fall back to "Otros".
+ */
+export function pickDefaultCategoryForModule(
+  module: CaptureTargetModule,
+  rawText: string,
+  taskCategories: TaskCategory[],
+  expenseCategories: ExpenseCategory[]
+): string {
+  if (module === 'task' || module === 'event') {
+    const fallback =
+      taskCategories.find((c) => c.id === 'personal')?.id ??
+      taskCategories[0]?.id ??
+      'personal';
+    return matchCategoryId(rawText, taskCategories, fallback);
+  }
+
+  if (module === 'income') {
+    const incomeCat = expenseCategories.find(
+      (c) => c.id === 'ingresos' || stripAccents(c.name).includes('ingreso')
+    );
+    const fallback = incomeCat?.id ?? expenseCategories[0]?.id ?? 'ingresos';
+    const norm = stripAccents(rawText);
+    const incomeScore = incomeCat ? matchCategoryScore(norm, incomeCat) : 0;
+    let bestId = fallback;
+    let bestScore = incomeScore;
+
+    for (const cat of expenseCategories) {
+      if (cat.id === incomeCat?.id || cat.id === 'servicios') continue;
+      const score = matchCategoryScore(norm, cat);
+      if (score > bestScore && score >= 3) {
+        bestScore = score;
+        bestId = cat.id;
+      }
+    }
+    return bestId;
+  }
+
+  if (module === 'bill') {
+    const fallback =
+      expenseCategories.find((c) => c.id === 'servicios')?.id ??
+      expenseCategories[0]?.id ??
+      'servicios';
+    return matchCategoryId(rawText, expenseCategories, fallback);
+  }
+
+  // expense / wishlist
+  const fallback =
+    expenseCategories.find((c) => c.id === 'otros_fin')?.id ??
+    expenseCategories.find((c) => stripAccents(c.name).includes('otro'))?.id ??
+    expenseCategories[0]?.id ??
+    'otros_fin';
+  return matchCategoryId(rawText, expenseCategories, fallback);
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanTitle(raw: string, amountText?: string): string {
+  let title = raw.trim();
+  if (amountText) {
+    const escapedAmt = escapeRegExp(amountText);
+    // Remove amount along with directly attached monetary article/preposition (e.g. "los 100.000", "por $45.000")
+    const attachedRe = new RegExp(
+      `\\b(?:por|de|en|los|las|el|la|un|una|unos|unas)?\\s*${escapedAmt}`,
+      'i'
+    );
+    if (attachedRe.test(title)) {
+      const stripped = title.replace(attachedRe, ' ').replace(/\s{2,}/g, ' ').trim();
+      title = stripped.length >= 3 ? stripped : title.replace(amountText, '').trim();
+    } else {
+      title = title.replace(amountText, '').trim();
+    }
+  }
+
+  // Remove leading filler phrases
+  title = title
+    .replace(/^(recordar|no\s+olvidar|pendiente|tengo\s+que|debo\s+hacer)\s+/i, '')
+    .replace(/^(hoy\s+s[ií]\s+o\s+s[ií]|urgente)\s*[:,-]?\s*/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s:,-]+|[\s:,-]+$/g, '')
+    .replace(/\s+(?:los|las|el|la|un|una|unos|unas|por|de|en|a|con)$/i, '')
+    .trim();
+
+  if (!title) title = raw.trim();
+  return `${title.charAt(0).toUpperCase()}${title.slice(1)}`;
+}
+
+function stripDateTimeForEventTitle(title: string): string {
+  const cleaned = title
+    .replace(/\b(?:a\s+las?\s+)?\d{1,2}(?::\d{2})?\s*(?:a\.?\s*m\.?|p\.?\s*m\.?|de\s+la\s+(?:mañana|manana|tarde|noche))\b/gi, '')
+    .replace(/\b(?:a\s+las?\s+)?(?:[01]?\d|2[0-3]):[0-5]\d\b/gi, '')
+    .replace(/\ba\s+las?\s+\d{1,2}\b/gi, '')
+    .replace(/\b(?:(?:para\s+el|el|este|pr[oó]ximo)\s+)?(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/gi, '')
+    .replace(/\b(?:pasado\s+mañana|mañana|hoy)\b/gi, '')
+    .replace(/\b(?:el\s+)?\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?:\s+(?:de|del)\s+\d{4})?\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/[\s,;-]+$/, '')
+    .trim();
+  return cleaned.length >= 2 ? `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}` : title;
+}
+
+function classifyChunk(
+  chunk: string,
+  hasAmount: boolean,
+  hasTime: boolean,
+  hasExplicitDate: boolean
+): { module: CaptureTargetModule; confidence: 'alta' | 'media'; reason: string } {
+  const norm = stripAccents(chunk);
+
+  // Directionality guards so obligations ("me toca pagar") and charges ("me costó") are never misread as income
+  const outgoingObligationGuard =
+    /\b(me\s+(?:toca|falta|corresponde|quedo\s+faltando)\s+(?:pagar|abonar|transferir|consignar|cancelar)|(?:tengo|hay)\s+que\s+(?:pagar|abonar|transferir|consignar))\b/.test(
+      norm
+    );
+  const outgoingMeChargeGuard =
+    /\bme\s+(?:costo|costaron|cobraron|cobro|salio|salieron|gaste|descontaron|desconto|debitaron|debito|quitaron|quito|cargaron|cargo)\b/.test(
+      norm
+    );
+
+  // 1. Incoming money / Income (direction-aware & tense-aware)
+  const explicitIncomeCue =
+    /\b(sueldo|nomina|salario|quincena|prima|liquidacion|honorarios|ingreso|ingresos|cobre|recibi|reembolso|propina|comision|bono|vendi|gane|me\s+gane|entro\s+plata|entro\s+dinero|pago\s+recibido|abono\s+recibido|devolucion\s+de\s+dinero)\b/.test(
+      norm
+    );
+
+  const incomingVerbPhrase =
+    /\b(?:me|nos)\s+(?:(?:ya|hoy|ayer|anteayer|por\s+fin|recien|al\s+fin|siempre|tambien|tampoco|lo|la|los|las)\s+)*(?:(?:acaba|acaban|acabo|acabaron|habia|habian|ha|han|termino|terminaron|volvio|volvieron|fue|fueron)\s+(?:de|a)\s+)?(?:pagar|pago|pagaron|pagado|transferir|transfirio|transfirieron|transferido|consignar|consigno|consignaron|consignado|devolver|devolvio|devolvieron|devuelto|dar|dio|dieron|depositar|deposito|depositaron|depositado|girar|giro|giraron|abonar|abono|abonaron|pasar|paso|pasaron|mandar|mando|mandaron|enviar|envio|enviaron|llegar|llego|llegaron|entrar|entro|entraron|regalar|regalo|regalaron|prestar|presto|prestaron|saldar|saldo|saldaron|reembolsar|reembolso|reembolsaron)\b/.test(
+      norm
+    );
+
+  if (!outgoingObligationGuard && !outgoingMeChargeGuard && (explicitIncomeCue || incomingVerbPhrase)) {
+    return {
+      module: 'income',
+      confidence: 'alta',
+      reason: 'Detecté dinero que recibiste',
+    };
+  }
+
+  // 2. Wishlist / Future purchase
+  if (
+    /\b(quiero\s+comprar|me\s+gustaria\s+comprar|me\s+gustaria\s+tener|lista\s+de\s+deseos|deseo\s+comprar|algun\s+dia|para\s+comprar\s+despues|para\s+comprar\s+luego|comprar\s+a\s+futuro|antojo)\b/.test(
+      norm
+    )
+  ) {
+    return { module: 'wishlist', confidence: 'alta', reason: 'Detecté compra futura / deseo' };
+  }
+
+  // 3. Calendar event (explicit time or strong appointment keywords)
+  const strongEventWord =
+    /\b(reunion|cita|entrega|llamada|cumpleanos|entrevista|consulta|clase|evento|cena\s+con|almuerzo\s+con|turno|videollamada|zoom|meet|medico|odontologo|veterinario)\b/.test(
+      norm
+    );
+  if (hasTime || (strongEventWord && hasExplicitDate) || strongEventWord) {
+    return {
+      module: 'event',
+      confidence: hasTime || hasExplicitDate ? 'alta' : 'media',
+      reason: hasTime ? 'Tiene hora exacta' : 'Detecté cita o compromiso',
+    };
+  }
+
+  // 4. Completed past outgoing expense (BEFORE pending bill so "ya pagué el agua" -> expense)
+  const pastSpendVerb =
+    outgoingMeChargeGuard ||
+    /\b(?:acabo|acabe|recien)\s+de\s+(?:pagar|comprar|gastar|transferir|consignar|abonar|enviar|pedir)\b/.test(
+      norm
+    ) ||
+    /\bya\s+pague\b/.test(norm) ||
+    /\b(pague|gaste|compre|transferi|consigne|deposite|envie|mande|pase|facture|almorce|cene|desayune|tanquee)\b/.test(
+      norm
+    ) ||
+    /\ble\s+(?:pague|di|pase|mande|envie|transferi|consigne|preste|abone)\b/.test(norm);
+
+  if (pastSpendVerb) {
+    return {
+      module: 'expense',
+      confidence: hasAmount ? 'alta' : 'media',
+      reason: 'Gasto o pago ya realizado',
+    };
+  }
+
+  // 5. Bills / Pending obligations
+  if (
+    outgoingObligationGuard ||
+    /\b(pagar|recibo|factura|arriendo|alquiler|deuda|cuota|tarjeta\s+de\s+credito|servicios|predial|administracion|plan\s+celular|seguro|abonar)\b/.test(
+      norm
+    ) ||
+    /\b(le\s+debo|debo\s+(?:a|el|la|los|las|un|una|\$|\d))\b/.test(norm)
+  ) {
+    return { module: 'bill', confidence: 'alta', reason: 'Detecté pago o recibo pendiente' };
+  }
+
+  // 6. Standalone money amount (without "comprar" chore feel)
+  if (hasAmount && !/\b(comprar)\b/.test(norm)) {
+    return { module: 'expense', confidence: 'media', reason: 'Tiene monto de dinero' };
+  }
+
+  // 7. Default action -> Task
+  return {
+    module: 'task',
+    confidence: 'alta',
+    reason: 'Acción o pendiente del día',
+  };
+}
+
+export function parseQuickCapture(
+  input: string,
+  taskCategories: TaskCategory[],
+  expenseCategories: ExpenseCategory[],
+  referenceDate: Date = new Date()
+): ParsedCaptureItem[] {
+  const chunks = splitQuickCaptureText(input);
+
+  return chunks.map((rawText, idx) => {
+    const amountInfo = extractAmount(rawText);
+    const timeInfo = extractTime(rawText);
+    const dateInfo = extractDate(rawText, referenceDate);
+    const urgency = detectUrgency(rawText);
+    const classification = classifyChunk(
+      rawText,
+      amountInfo.amount !== undefined,
+      timeInfo.time !== undefined,
+      dateInfo.hasExplicitDate
+    );
+
+    const categoryId = pickDefaultCategoryForModule(
+      classification.module,
+      rawText,
+      taskCategories,
+      expenseCategories
+    );
+
+    let title = cleanTitle(rawText, amountInfo.matchedText);
+    if (classification.module === 'event') {
+      title = stripDateTimeForEventTitle(title);
+    }
+
+    return {
+      id: makeId(idx),
+      rawText,
+      title,
+      module: classification.module,
+      categoryId,
+      amount: amountInfo.amount,
+      date: dateInfo.date,
+      time: timeInfo.time,
+      urgency,
+      confidence: classification.confidence,
+      reason: classification.reason,
+    };
+  });
+}

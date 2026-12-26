@@ -1,0 +1,1702 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type {
+  BillItem,
+  CalendarEvent,
+  CaptureTargetModule,
+  FinanceTransaction,
+  MainTab,
+  ParsedCaptureItem,
+  PriorityLevel,
+  Profile,
+  ReceiptMetadata,
+  ReceiptRecord,
+  SavingsGoal,
+  TaskItem,
+  TransactionType,
+  UnconfirmedItemRef,
+  UrgencyLevel,
+  WishlistItem,
+} from '../types/models';
+import {
+  deleteProfileCascade,
+  deleteRecord,
+  getMeta,
+  getReceiptRecord,
+  listProfiles,
+  loadProfileBundle,
+  putManyRecords,
+  putProfile,
+  putRecord,
+  requestPersistentStorage,
+  setMeta,
+} from '../db/indexedDb';
+import {
+  createDefaultProfile,
+  generateSampleDataForProfile,
+  type CreateProfileParams,
+} from '../data/defaults';
+import {
+  addDaysISO,
+  clampDateToMonth,
+  monthKeyFromISO,
+  shiftMonthKey,
+  todayISO,
+} from '../utils/dates';
+import { compressReceiptImage } from '../utils/imageCompression';
+import { hashPin, verifyPin } from '../utils/crypto';
+
+export interface ToastMessage {
+  id: string;
+  text: string;
+  tone?: 'neutral' | 'success' | 'warning';
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+interface AppContextValue {
+  booting: boolean;
+  profiles: Profile[];
+  activeProfile: Profile | null;
+  lockedProfile: Profile | null;
+  isLocked: boolean;
+  isOnline: boolean;
+  canInstallPwa: boolean;
+  installPwa: () => Promise<void>;
+
+  activeTab: MainTab;
+  setActiveTab: (tab: MainTab) => void;
+  quickCaptureOpen: boolean;
+  setQuickCaptureOpen: (open: boolean) => void;
+  reviewOpen: boolean;
+  setReviewOpen: (open: boolean) => void;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
+
+  tasks: TaskItem[];
+  transactions: FinanceTransaction[];
+  bills: BillItem[];
+  receiptsMeta: ReceiptMetadata[];
+  wishlist: WishlistItem[];
+  goals: SavingsGoal[];
+  events: CalendarEvent[];
+  unconfirmedItems: UnconfirmedItemRef[];
+
+  toasts: ToastMessage[];
+  showToast: (text: string, tone?: ToastMessage['tone']) => void;
+  dismissToast: (id: string) => void;
+
+  // Profile & security
+  createProfile: (
+    params: Omit<CreateProfileParams, 'pinHash' | 'pinSalt'> & { pin?: string },
+    withSampleData: boolean
+  ) => Promise<void>;
+  requestSwitchProfile: (profileId: string) => Promise<void>;
+  unlockWithPin: (pin: string) => Promise<boolean>;
+  cancelPinSwitch: () => void;
+  lockCurrentProfile: () => void;
+  updateProfile: (patch: Partial<Omit<Profile, 'id' | 'createdAt'>>) => Promise<void>;
+  setProfilePin: (newPin: string | null) => Promise<void>;
+  deleteProfile: (profileId: string) => Promise<void>;
+  refreshAfterImport: (profileId: string) => Promise<void>;
+
+  // Quick capture & review
+  commitParsedCapture: (items: ParsedCaptureItem[]) => Promise<void>;
+  confirmUnconfirmedItem: (ref: UnconfirmedItemRef) => Promise<void>;
+  confirmAllUnconfirmed: () => Promise<void>;
+  deleteUnconfirmedItem: (ref: UnconfirmedItemRef) => Promise<void>;
+  rerouteUnconfirmedItem: (ref: UnconfirmedItemRef, target: CaptureTargetModule) => Promise<void>;
+
+  // Tasks
+  addTask: (data: {
+    title: string;
+    categoryId: string;
+    urgency: UrgencyLevel;
+    scheduledDate: string;
+    notes?: string;
+  }) => Promise<void>;
+  updateTask: (task: TaskItem) => Promise<void>;
+  toggleTaskComplete: (taskId: string) => Promise<void>;
+  triageTask: (taskId: string, action: 'today' | 'tomorrow' | 'next_week' | 'discard') => Promise<void>;
+  deleteTask: (taskId: string) => Promise<void>;
+
+  // Finance
+  addTransaction: (data: {
+    type: Exclude<TransactionType, 'goal_contribution'>;
+    title: string;
+    amount: number;
+    date: string;
+    categoryId: string;
+  }) => Promise<void>;
+  updateTransaction: (
+    txId: string,
+    patch: {
+      title: string;
+      amount: number;
+      date: string;
+      categoryId: string;
+      type?: Exclude<TransactionType, 'goal_contribution'>;
+    }
+  ) => Promise<void>;
+  deleteTransaction: (txId: string) => Promise<void>;
+  addBill: (data: {
+    title: string;
+    categoryId: string;
+    expectedAmount: number;
+    dueDate: string;
+    recurring: boolean;
+    notes?: string;
+  }) => Promise<void>;
+  deleteBill: (billId: string) => Promise<void>;
+  payBill: (
+    billId: string,
+    opts: { amount: number; date: string; receiptFile?: File | Blob | null }
+  ) => Promise<void>;
+  unpayBill: (billId: string) => Promise<void>;
+  generateRecurringBillsForMonth: (targetMonthKey: string) => Promise<number>;
+  getReceiptBlobUrl: (receiptId: string) => Promise<{ url: string; meta: ReceiptMetadata } | null>;
+  deleteReceiptFromVault: (receiptId: string) => Promise<void>;
+
+  // Wishlist
+  addWishlistItem: (data: {
+    title: string;
+    estimatedPrice: number;
+    priority: PriorityLevel;
+    categoryId: string;
+    notes?: string;
+  }) => Promise<void>;
+  markWishlistPurchased: (id: string, finalPrice: number, date?: string) => Promise<void>;
+  deleteWishlistItem: (id: string) => Promise<void>;
+
+  // Goals
+  addGoal: (data: {
+    title: string;
+    emoji: string;
+    targetAmount: number;
+    savedAmount?: number;
+    targetDate?: string;
+    color: string;
+  }) => Promise<void>;
+  contributeToGoal: (goalId: string, amount: number, date?: string) => Promise<void>;
+  deleteGoal: (goalId: string) => Promise<void>;
+
+  // Calendar
+  addEvent: (data: {
+    title: string;
+    date: string;
+    time?: string;
+    location?: string;
+    notes?: string;
+    color: string;
+  }) => Promise<void>;
+  updateEvent: (event: CalendarEvent) => Promise<void>;
+  deleteEvent: (eventId: string) => Promise<void>;
+  toggleCalendarLayer: (layer: 'showBills' | 'showTasks') => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+function makeId(prefix: string): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function getStartTab(profile: Profile): MainTab {
+  if (profile.startScreen === 'finance') return 'finance';
+  if (profile.startScreen === 'calendar') return 'calendar';
+  return 'tasks';
+}
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [booting, setBooting] = useState(true);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
+  const [lockedProfile, setLockedProfile] = useState<Profile | null>(null);
+  const [pendingSwitchMode, setPendingSwitchMode] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<MainTab>('tasks');
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
+  const [bills, setBills] = useState<BillItem[]>([]);
+  const [receiptsMeta, setReceiptsMeta] = useState<ReceiptMetadata[]>([]);
+  const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
+  const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [installPromptEvent, setInstallPromptEvent] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastTimers = useRef<Map<string, number>>(new Map());
+
+  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'neutral') => {
+    // Clear existing timers so only one clean toast is shown at a time
+    for (const timer of toastTimers.current.values()) {
+      window.clearTimeout(timer);
+    }
+    toastTimers.current.clear();
+
+    const id = makeId('tst');
+    setToasts([{ id, text, tone }]);
+    const timer = window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+      toastTimers.current.delete(id);
+    }, 2200);
+    toastTimers.current.set(id, timer);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimers.current.get(id);
+    if (timer) window.clearTimeout(timer);
+    toastTimers.current.delete(id);
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const loadIntoState = useCallback(async (profile: Profile) => {
+    const bundle = await loadProfileBundle(profile.id);
+    setTasks(bundle.tasks);
+    setTransactions(bundle.transactions);
+    setBills(bundle.bills);
+    setReceiptsMeta(bundle.receiptsMeta);
+    setWishlist(bundle.wishlist);
+    setGoals(bundle.goals);
+    setEvents(bundle.events);
+    setActiveProfile(profile);
+    setActiveTab(getStartTab(profile));
+    if (profile.startScreen === 'inbox') {
+      setQuickCaptureOpen(true);
+    }
+    await setMeta('activeProfileId', profile.id);
+  }, []);
+
+  const clearEntityState = useCallback(() => {
+    setTasks([]);
+    setTransactions([]);
+    setBills([]);
+    setReceiptsMeta([]);
+    setWishlist([]);
+    setGoals([]);
+    setEvents([]);
+  }, []);
+
+  // Boot app from IndexedDB
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        requestPersistentStorage();
+        const storedProfiles = await listProfiles();
+        if (!alive) return;
+        setProfiles(storedProfiles);
+
+        if (storedProfiles.length > 0) {
+          const lastId = await getMeta<string>('activeProfileId');
+          const chosen =
+            storedProfiles.find((p) => p.id === lastId) ?? storedProfiles[0];
+          if (chosen.pinHash && chosen.pinSalt) {
+            setActiveProfile(chosen);
+            setLockedProfile(chosen);
+            setPendingSwitchMode(false);
+          } else {
+            await loadIntoState(chosen);
+          }
+        }
+      } catch (err) {
+        console.error('Boot error:', err);
+      } finally {
+        if (alive) setBooting(false);
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, [loadIntoState]);
+
+  // Apply theme & accent palette dynamically
+  useEffect(() => {
+    const themeTarget = lockedProfile ?? activeProfile;
+    const root = document.documentElement;
+    const accent = themeTarget?.accent ?? 'indigo';
+    const mode = themeTarget?.themeMode ?? 'light';
+    root.setAttribute('data-accent', accent);
+
+    const applyDark = () => {
+      const prefersDark =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const shouldBeDark = mode === 'dark' || (mode === 'system' && prefersDark);
+      root.classList.toggle('dark', shouldBeDark);
+    };
+
+    applyDark();
+    if (mode === 'system' && typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', applyDark);
+      return () => mq.removeEventListener('change', applyDark);
+    }
+  }, [activeProfile, lockedProfile]);
+
+  // Online/offline listeners & PWA install prompt
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e as BeforeInstallPromptEvent);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+    };
+  }, []);
+
+  const installPwa = useCallback(async () => {
+    if (!installPromptEvent) return;
+    await installPromptEvent.prompt();
+    const res = await installPromptEvent.userChoice;
+    if (res.outcome === 'accepted') {
+      setInstallPromptEvent(null);
+      showToast('Flujo se está instalando en tu dispositivo.', 'success');
+    }
+  }, [installPromptEvent, showToast]);
+
+  // Profile & Security actions
+  const createProfile = useCallback(
+    async (
+      params: Omit<CreateProfileParams, 'pinHash' | 'pinSalt'> & { pin?: string },
+      withSampleData: boolean
+    ) => {
+      let pinHash: string | undefined;
+      let pinSalt: string | undefined;
+      if (params.pin && /^\d{4}$/.test(params.pin)) {
+        const hashed = await hashPin(params.pin);
+        pinHash = hashed.hash;
+        pinSalt = hashed.salt;
+      }
+
+      const newProfile = createDefaultProfile({
+        name: params.name,
+        avatarEmoji: params.avatarEmoji,
+        accent: params.accent,
+        themeMode: params.themeMode,
+        startScreen: params.startScreen,
+        currency: params.currency,
+        pinHash,
+        pinSalt,
+      });
+
+      await putProfile(newProfile);
+
+      if (withSampleData) {
+        const sample = generateSampleDataForProfile(
+          newProfile.id,
+          todayISO(),
+          newProfile.currency
+        );
+        await Promise.all([
+          putManyRecords('tasks', sample.tasks),
+          putManyRecords('transactions', sample.transactions),
+          putManyRecords('bills', sample.bills),
+          putManyRecords('receipts', sample.receipts),
+          putManyRecords('wishlist', sample.wishlist),
+          putManyRecords('goals', sample.goals),
+          putManyRecords('events', sample.events),
+        ]);
+      }
+
+      setProfiles((prev) => [...prev, newProfile]);
+      setLockedProfile(null);
+      setPendingSwitchMode(false);
+      setSettingsOpen(false);
+      await loadIntoState(newProfile);
+      showToast(`Espacio de ${newProfile.name} listo`, 'success');
+    },
+    [loadIntoState, showToast]
+  );
+
+  const requestSwitchProfile = useCallback(
+    async (profileId: string) => {
+      const target = profiles.find((p) => p.id === profileId);
+      if (!target) return;
+
+      if (target.id === activeProfile?.id && !lockedProfile) {
+        setSettingsOpen(false);
+        return;
+      }
+
+      if (target.pinHash && target.pinSalt) {
+        setLockedProfile(target);
+        setPendingSwitchMode(true);
+        setSettingsOpen(false);
+      } else {
+        setLockedProfile(null);
+        setPendingSwitchMode(false);
+        setSettingsOpen(false);
+        await loadIntoState(target);
+        showToast(`Perfil activo: ${target.name}`);
+      }
+    },
+    [activeProfile?.id, loadIntoState, lockedProfile, profiles, showToast]
+  );
+
+  const unlockWithPin = useCallback(
+    async (pin: string): Promise<boolean> => {
+      const target = lockedProfile;
+      if (!target || !target.pinHash || !target.pinSalt) return true;
+      const ok = await verifyPin(pin, target.pinHash, target.pinSalt);
+      if (!ok) return false;
+
+      setLockedProfile(null);
+      setPendingSwitchMode(false);
+      await loadIntoState(target);
+      return true;
+    },
+    [loadIntoState, lockedProfile]
+  );
+
+  const cancelPinSwitch = useCallback(() => {
+    if (pendingSwitchMode && activeProfile) {
+      setLockedProfile(null);
+      setPendingSwitchMode(false);
+    }
+  }, [activeProfile, pendingSwitchMode]);
+
+  const lockCurrentProfile = useCallback(() => {
+    if (!activeProfile?.pinHash) return;
+    setSettingsOpen(false);
+    setQuickCaptureOpen(false);
+    setReviewOpen(false);
+    setLockedProfile(activeProfile);
+    setPendingSwitchMode(false);
+  }, [activeProfile]);
+
+  const updateProfile = useCallback(
+    async (patch: Partial<Omit<Profile, 'id' | 'createdAt'>>) => {
+      if (!activeProfile) return;
+      const updated: Profile = { ...activeProfile, ...patch };
+      await putProfile(updated);
+      setActiveProfile(updated);
+      setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    },
+    [activeProfile]
+  );
+
+  const setProfilePin = useCallback(
+    async (newPin: string | null) => {
+      if (!activeProfile) return;
+      if (newPin === null) {
+        await updateProfile({ pinHash: undefined, pinSalt: undefined });
+        showToast('PIN de acceso eliminado');
+        return;
+      }
+      if (!/^\d{4}$/.test(newPin)) return;
+      const { hash, salt } = await hashPin(newPin);
+      await updateProfile({ pinHash: hash, pinSalt: salt });
+      showToast('PIN de 4 dígitos actualizado', 'success');
+    },
+    [activeProfile, showToast, updateProfile]
+  );
+
+  const deleteProfile = useCallback(
+    async (profileId: string) => {
+      await deleteProfileCascade(profileId);
+      const remaining = profiles.filter((p) => p.id !== profileId);
+      setProfiles(remaining);
+      setSettingsOpen(false);
+
+      if (remaining.length === 0) {
+        clearEntityState();
+        setActiveProfile(null);
+        setLockedProfile(null);
+        showToast('Perfil eliminado');
+        return;
+      }
+
+      if (activeProfile?.id === profileId) {
+        const next = remaining[0];
+        if (next.pinHash && next.pinSalt) {
+          clearEntityState();
+          setActiveProfile(next);
+          setLockedProfile(next);
+          setPendingSwitchMode(false);
+        } else {
+          await loadIntoState(next);
+        }
+      }
+      showToast('Perfil eliminado');
+    },
+    [activeProfile?.id, clearEntityState, loadIntoState, profiles, showToast]
+  );
+
+  const refreshAfterImport = useCallback(
+    async (profileId: string) => {
+      const updatedProfiles = await listProfiles();
+      setProfiles(updatedProfiles);
+      const imported = updatedProfiles.find((p) => p.id === profileId);
+      if (imported) {
+        setLockedProfile(null);
+        setPendingSwitchMode(false);
+        await loadIntoState(imported);
+        showToast(`Respaldo de ${imported.name} restaurado`, 'success');
+      }
+    },
+    [loadIntoState, showToast]
+  );
+
+  // Quick capture commit
+  const commitParsedCapture = useCallback(
+    async (items: ParsedCaptureItem[]) => {
+      if (!activeProfile || items.length === 0) return;
+      const now = new Date().toISOString();
+      const pid = activeProfile.id;
+
+      const newTasks: TaskItem[] = [];
+      const newBills: BillItem[] = [];
+      const newTxs: FinanceTransaction[] = [];
+      const newWishes: WishlistItem[] = [];
+      const newEvents: CalendarEvent[] = [];
+
+      const fallbackTaskCat = activeProfile.taskCategories[0]?.id ?? 'personal';
+      const fallbackExpCat = activeProfile.expenseCategories[0]?.id ?? 'servicios';
+
+      for (const item of items) {
+        const safeTaskCat = activeProfile.taskCategories.some((c) => c.id === item.categoryId)
+          ? item.categoryId
+          : fallbackTaskCat;
+        const safeExpCat = activeProfile.expenseCategories.some((c) => c.id === item.categoryId)
+          ? item.categoryId
+          : fallbackExpCat;
+
+        if (item.module === 'task') {
+          newTasks.push({
+            id: makeId('task'),
+            profileId: pid,
+            title: item.title,
+            categoryId: safeTaskCat,
+            urgency: item.urgency,
+            scheduledDate: item.date,
+            completed: false,
+            needsConfirmation: true,
+            sourceText: item.rawText,
+            createdAt: now,
+            updatedAt: now,
+          });
+        } else if (item.module === 'bill') {
+          newBills.push({
+            id: makeId('bill'),
+            profileId: pid,
+            title: item.title,
+            categoryId: safeExpCat,
+            expectedAmount: item.amount ?? 0,
+            dueDate: item.date,
+            monthKey: monthKeyFromISO(item.date),
+            status: 'pending',
+            recurring: false,
+            needsConfirmation: true,
+            sourceText: item.rawText,
+            createdAt: now,
+            updatedAt: now,
+          });
+        } else if (item.module === 'expense' || item.module === 'income') {
+          newTxs.push({
+            id: makeId('tx'),
+            profileId: pid,
+            type: item.module,
+            title: item.title,
+            amount: item.amount ?? 0,
+            date: item.date,
+            monthKey: monthKeyFromISO(item.date),
+            categoryId: item.module === 'income' ? 'ingresos' : safeExpCat,
+            needsConfirmation: true,
+            sourceText: item.rawText,
+            createdAt: now,
+          });
+        } else if (item.module === 'wishlist') {
+          newWishes.push({
+            id: makeId('wish'),
+            profileId: pid,
+            title: item.title,
+            estimatedPrice: item.amount ?? 0,
+            priority: item.urgency === 'high' ? 'high' : 'medium',
+            categoryId: safeExpCat,
+            status: 'wanted',
+            needsConfirmation: true,
+            sourceText: item.rawText,
+            createdAt: now,
+          });
+        } else if (item.module === 'event') {
+          newEvents.push({
+            id: makeId('evt'),
+            profileId: pid,
+            title: item.title,
+            date: item.date,
+            time: item.time,
+            color:
+              activeProfile.accent === 'terracota'
+                ? '#C2410C'
+                : activeProfile.accent === 'bosque'
+                  ? '#15803D'
+                  : activeProfile.accent === 'oceano'
+                    ? '#0369A1'
+                    : activeProfile.accent === 'ciruela'
+                      ? '#86198F'
+                      : activeProfile.accent === 'rosado'
+                        ? '#DB2777'
+                        : activeProfile.accent === 'grafito'
+                          ? '#27272A'
+                          : '#4F46E5',
+            needsConfirmation: true,
+            sourceText: item.rawText,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      await Promise.all([
+        putManyRecords('tasks', newTasks),
+        putManyRecords('bills', newBills),
+        putManyRecords('transactions', newTxs),
+        putManyRecords('wishlist', newWishes),
+        putManyRecords('events', newEvents),
+      ]);
+
+      if (newTasks.length) setTasks((prev) => [...newTasks, ...prev]);
+      if (newBills.length) setBills((prev) => [...newBills, ...prev]);
+      if (newTxs.length) setTransactions((prev) => [...newTxs, ...prev]);
+      if (newWishes.length) setWishlist((prev) => [...newWishes, ...prev]);
+      if (newEvents.length) setEvents((prev) => [...newEvents, ...prev]);
+
+      setQuickCaptureOpen(false);
+      showToast(
+        items.length === 1
+          ? '1 elemento organizado (Por confirmar)'
+          : `${items.length} elementos organizados (Por confirmar)`,
+        'success'
+      );
+    },
+    [activeProfile, showToast]
+  );
+
+  // Unconfirmed items aggregate
+  const unconfirmedItems = useMemo<UnconfirmedItemRef[]>(() => {
+    const out: UnconfirmedItemRef[] = [];
+    for (const t of tasks) {
+      if (t.needsConfirmation && !t.discarded) {
+        out.push({
+          id: t.id,
+          module: 'task',
+          title: t.title,
+          subtitle: 'Organización · Tarea',
+          date: t.scheduledDate,
+          categoryId: t.categoryId,
+          rawText: t.sourceText,
+        });
+      }
+    }
+    for (const b of bills) {
+      if (b.needsConfirmation) {
+        out.push({
+          id: b.id,
+          module: 'bill',
+          title: b.title,
+          subtitle: 'Finanzas · Recibo o pago',
+          date: b.dueDate,
+          amount: b.expectedAmount,
+          categoryId: b.categoryId,
+          rawText: b.sourceText,
+        });
+      }
+    }
+    for (const tx of transactions) {
+      if (tx.needsConfirmation && (tx.type === 'income' || tx.type === 'expense')) {
+        out.push({
+          id: tx.id,
+          module: tx.type,
+          title: tx.title,
+          subtitle: tx.type === 'income' ? 'Finanzas · Ingreso' : 'Finanzas · Gasto',
+          date: tx.date,
+          amount: tx.amount,
+          categoryId: tx.categoryId,
+          rawText: tx.sourceText,
+        });
+      }
+    }
+    for (const w of wishlist) {
+      if (w.needsConfirmation) {
+        out.push({
+          id: w.id,
+          module: 'wishlist',
+          title: w.title,
+          subtitle: 'Finanzas · Lista de deseos',
+          date: w.createdAt.slice(0, 10),
+          amount: w.estimatedPrice,
+          categoryId: w.categoryId,
+          rawText: w.sourceText,
+        });
+      }
+    }
+    for (const e of events) {
+      if (e.needsConfirmation) {
+        out.push({
+          id: e.id,
+          module: 'event',
+          title: e.title,
+          subtitle: 'Calendario · Evento',
+          date: e.date,
+          time: e.time,
+          rawText: e.sourceText,
+        });
+      }
+    }
+    return out;
+  }, [bills, events, tasks, transactions, wishlist]);
+
+  const confirmUnconfirmedItem = useCallback(async (ref: UnconfirmedItemRef) => {
+    if (ref.module === 'task') {
+      const target = tasks.find((t) => t.id === ref.id);
+      if (!target) return;
+      const updated = { ...target, needsConfirmation: false, updatedAt: new Date().toISOString() };
+      await putRecord('tasks', updated);
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    } else if (ref.module === 'bill') {
+      const target = bills.find((b) => b.id === ref.id);
+      if (!target) return;
+      const updated = { ...target, needsConfirmation: false, updatedAt: new Date().toISOString() };
+      await putRecord('bills', updated);
+      setBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    } else if (ref.module === 'expense' || ref.module === 'income') {
+      const target = transactions.find((t) => t.id === ref.id);
+      if (!target) return;
+      const updated = { ...target, needsConfirmation: false };
+      await putRecord('transactions', updated);
+      setTransactions((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    } else if (ref.module === 'wishlist') {
+      const target = wishlist.find((w) => w.id === ref.id);
+      if (!target) return;
+      const updated = { ...target, needsConfirmation: false };
+      await putRecord('wishlist', updated);
+      setWishlist((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+    } else if (ref.module === 'event') {
+      const target = events.find((e) => e.id === ref.id);
+      if (!target) return;
+      const updated = { ...target, needsConfirmation: false, updatedAt: new Date().toISOString() };
+      await putRecord('events', updated);
+      setEvents((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+    }
+  }, [bills, events, tasks, transactions, wishlist]);
+
+  const confirmAllUnconfirmed = useCallback(async () => {
+    const now = new Date().toISOString();
+    const tUp = tasks.filter((t) => t.needsConfirmation).map((t) => ({ ...t, needsConfirmation: false, updatedAt: now }));
+    const bUp = bills.filter((b) => b.needsConfirmation).map((b) => ({ ...b, needsConfirmation: false, updatedAt: now }));
+    const txUp = transactions.filter((t) => t.needsConfirmation).map((t) => ({ ...t, needsConfirmation: false }));
+    const wUp = wishlist.filter((w) => w.needsConfirmation).map((w) => ({ ...w, needsConfirmation: false }));
+    const eUp = events.filter((e) => e.needsConfirmation).map((e) => ({ ...e, needsConfirmation: false, updatedAt: now }));
+
+    await Promise.all([
+      putManyRecords('tasks', tUp),
+      putManyRecords('bills', bUp),
+      putManyRecords('transactions', txUp),
+      putManyRecords('wishlist', wUp),
+      putManyRecords('events', eUp),
+    ]);
+
+    setTasks((prev) => prev.map((t) => ({ ...t, needsConfirmation: false })));
+    setBills((prev) => prev.map((b) => ({ ...b, needsConfirmation: false })));
+    setTransactions((prev) => prev.map((t) => ({ ...t, needsConfirmation: false })));
+    setWishlist((prev) => prev.map((w) => ({ ...w, needsConfirmation: false })));
+    setEvents((prev) => prev.map((e) => ({ ...e, needsConfirmation: false })));
+    setReviewOpen(false);
+    showToast('Todo confirmado', 'success');
+  }, [bills, events, showToast, tasks, transactions, wishlist]);
+
+  const deleteUnconfirmedItem = useCallback(async (ref: UnconfirmedItemRef) => {
+    if (ref.module === 'task') {
+      await deleteRecord('tasks', ref.id);
+      setTasks((prev) => prev.filter((t) => t.id !== ref.id));
+    } else if (ref.module === 'bill') {
+      await deleteRecord('bills', ref.id);
+      setBills((prev) => prev.filter((b) => b.id !== ref.id));
+    } else if (ref.module === 'expense' || ref.module === 'income') {
+      await deleteRecord('transactions', ref.id);
+      setTransactions((prev) => prev.filter((t) => t.id !== ref.id));
+    } else if (ref.module === 'wishlist') {
+      await deleteRecord('wishlist', ref.id);
+      setWishlist((prev) => prev.filter((w) => w.id !== ref.id));
+    } else if (ref.module === 'event') {
+      await deleteRecord('events', ref.id);
+      setEvents((prev) => prev.filter((e) => e.id !== ref.id));
+    }
+  }, []);
+
+  const rerouteUnconfirmedItem = useCallback(
+    async (ref: UnconfirmedItemRef, target: CaptureTargetModule) => {
+      if (!activeProfile || ref.module === target) return;
+      await deleteUnconfirmedItem(ref);
+      const parsed: ParsedCaptureItem = {
+        id: makeId('rr'),
+        rawText: ref.rawText ?? ref.title,
+        title: ref.title,
+        module: target,
+        categoryId:
+          target === 'task'
+            ? activeProfile.taskCategories[0]?.id ?? 'personal'
+            : activeProfile.expenseCategories[0]?.id ?? 'servicios',
+        amount: ref.amount,
+        date: ref.date || todayISO(),
+        time: ref.time,
+        urgency: 'normal',
+        confidence: 'alta',
+        reason: 'Movido manualmente',
+      };
+      await commitParsedCapture([parsed]);
+    },
+    [activeProfile, commitParsedCapture, deleteUnconfirmedItem]
+  );
+
+  // Task CRUD
+  const addTask = useCallback(
+    async (data: {
+      title: string;
+      categoryId: string;
+      urgency: UrgencyLevel;
+      scheduledDate: string;
+      notes?: string;
+    }) => {
+      if (!activeProfile) return;
+      const now = new Date().toISOString();
+      const task: TaskItem = {
+        id: makeId('task'),
+        profileId: activeProfile.id,
+        title: data.title.trim(),
+        categoryId: data.categoryId,
+        urgency: data.urgency,
+        scheduledDate: data.scheduledDate,
+        completed: false,
+        notes: data.notes?.trim() || undefined,
+        needsConfirmation: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await putRecord('tasks', task);
+      setTasks((prev) => [task, ...prev]);
+      showToast('Tarea agregada', 'success');
+    },
+    [activeProfile, showToast]
+  );
+
+  const updateTask = useCallback(async (task: TaskItem) => {
+    const updated = { ...task, updatedAt: new Date().toISOString() };
+    await putRecord('tasks', updated);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+  }, []);
+
+  const toggleTaskComplete = useCallback(
+    async (taskId: string) => {
+      const target = tasks.find((t) => t.id === taskId);
+      if (!target) return;
+      const nextDone = !target.completed;
+      const updated: TaskItem = {
+        ...target,
+        completed: nextDone,
+        completedAt: nextDone ? `${todayISO()}T${new Date().toISOString().slice(11)}` : undefined,
+        needsConfirmation: nextDone ? false : target.needsConfirmation,
+        updatedAt: new Date().toISOString(),
+      };
+      await putRecord('tasks', updated);
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      if (nextDone) showToast('¡Tarea completada!', 'success');
+    },
+    [showToast, tasks]
+  );
+
+  const triageTask = useCallback(
+    async (taskId: string, action: 'today' | 'tomorrow' | 'next_week' | 'discard') => {
+      const target = tasks.find((t) => t.id === taskId);
+      if (!target) return;
+      const today = todayISO();
+      let updated: TaskItem;
+      if (action === 'today') {
+        updated = { ...target, scheduledDate: today, updatedAt: new Date().toISOString() };
+        showToast('Reprogramada para hoy');
+      } else if (action === 'tomorrow') {
+        updated = {
+          ...target,
+          scheduledDate: addDaysISO(today, 1),
+          updatedAt: new Date().toISOString(),
+        };
+        showToast('Movida para mañana');
+      } else if (action === 'next_week') {
+        updated = {
+          ...target,
+          scheduledDate: addDaysISO(today, 7),
+          updatedAt: new Date().toISOString(),
+        };
+        showToast('Movida a la próxima semana');
+      } else {
+        updated = { ...target, discarded: true, updatedAt: new Date().toISOString() };
+        showToast('Tarea descartada');
+      }
+      await putRecord('tasks', updated);
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    },
+    [showToast, tasks]
+  );
+
+  const deleteTask = useCallback(async (taskId: string) => {
+    await deleteRecord('tasks', taskId);
+    setTasks((prev) => prev.filter((t) => t.id !== taskId));
+  }, []);
+
+  // Finance CRUD
+  const addTransaction = useCallback(
+    async (data: {
+      type: Exclude<TransactionType, 'goal_contribution'>;
+      title: string;
+      amount: number;
+      date: string;
+      categoryId: string;
+    }) => {
+      if (!activeProfile) return;
+      const tx: FinanceTransaction = {
+        id: makeId('tx'),
+        profileId: activeProfile.id,
+        type: data.type,
+        title: data.title.trim(),
+        amount: data.amount,
+        date: data.date,
+        monthKey: monthKeyFromISO(data.date),
+        categoryId: data.categoryId,
+        needsConfirmation: false,
+        createdAt: new Date().toISOString(),
+      };
+      await putRecord('transactions', tx);
+      setTransactions((prev) => [tx, ...prev]);
+      showToast(data.type === 'income' ? 'Ingreso registrado' : 'Gasto registrado', 'success');
+    },
+    [activeProfile, showToast]
+  );
+
+  const updateTransaction = useCallback(
+    async (
+      txId: string,
+      patch: {
+        title: string;
+        amount: number;
+        date: string;
+        categoryId: string;
+        type?: Exclude<TransactionType, 'goal_contribution'>;
+      }
+    ) => {
+      const target = transactions.find((t) => t.id === txId);
+      if (!target) return;
+
+      const isLinked = Boolean(
+        target.linkedBillId || target.linkedGoalId || target.linkedWishlistId
+      );
+      const nextType: TransactionType =
+        !isLinked && patch.type ? patch.type : target.type;
+      const nextMonthKey = target.linkedBillId
+        ? target.monthKey
+        : monthKeyFromISO(patch.date);
+      const updatedTx: FinanceTransaction = {
+        ...target,
+        type: nextType,
+        title: patch.title.trim() || target.title,
+        amount: patch.amount,
+        date: patch.date,
+        monthKey: nextMonthKey,
+        categoryId: patch.categoryId,
+        needsConfirmation: false,
+      };
+
+      const writes: Promise<unknown>[] = [putRecord('transactions', updatedTx)];
+
+      // Keep linked bill paid amount/date synced
+      if (target.linkedBillId) {
+        const bill = bills.find((b) => b.id === target.linkedBillId);
+        if (bill) {
+          const updatedBill: BillItem = {
+            ...bill,
+            paidAmount: patch.amount,
+            paidDate: patch.date,
+            updatedAt: new Date().toISOString(),
+          };
+          writes.push(putRecord('bills', updatedBill));
+          setBills((prev) => prev.map((b) => (b.id === updatedBill.id ? updatedBill : b)));
+        }
+      }
+
+      // Keep linked goal savedAmount synced by exact delta
+      if (target.linkedGoalId) {
+        const goal = goals.find((g) => g.id === target.linkedGoalId);
+        if (goal) {
+          const delta = patch.amount - target.amount;
+          const updatedGoal: SavingsGoal = {
+            ...goal,
+            savedAmount: Math.max(0, goal.savedAmount + delta),
+            updatedAt: new Date().toISOString(),
+          };
+          writes.push(putRecord('goals', updatedGoal));
+          setGoals((prev) => prev.map((g) => (g.id === updatedGoal.id ? updatedGoal : g)));
+        }
+      }
+
+      // Keep linked wishlist finalPrice/purchasedDate synced
+      if (target.linkedWishlistId) {
+        const wish = wishlist.find((w) => w.id === target.linkedWishlistId);
+        if (wish) {
+          const updatedWish: WishlistItem = {
+            ...wish,
+            finalPrice: patch.amount,
+            purchasedDate: patch.date,
+          };
+          writes.push(putRecord('wishlist', updatedWish));
+          setWishlist((prev) => prev.map((w) => (w.id === updatedWish.id ? updatedWish : w)));
+        }
+      }
+
+      await Promise.all(writes);
+      setTransactions((prev) => prev.map((t) => (t.id === updatedTx.id ? updatedTx : t)));
+      showToast('Movimiento actualizado', 'success');
+    },
+    [bills, goals, showToast, transactions, wishlist]
+  );
+
+  const deleteTransaction = useCallback(
+    async (txId: string) => {
+      const target = transactions.find((t) => t.id === txId);
+      if (!target) return;
+
+      // If linked to a bill, revert bill to pending cleanly
+      if (target.linkedBillId) {
+        const bill = bills.find((b) => b.id === target.linkedBillId);
+        if (bill) {
+          const reverted: BillItem = {
+            ...bill,
+            status: 'pending',
+            paidAmount: undefined,
+            paidDate: undefined,
+            linkedTransactionId: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          await putRecord('bills', reverted);
+          setBills((prev) => prev.map((b) => (b.id === reverted.id ? reverted : b)));
+        }
+      }
+      // If linked to a goal contribution, subtract from savedAmount
+      if (target.linkedGoalId) {
+        const goal = goals.find((g) => g.id === target.linkedGoalId);
+        if (goal) {
+          const updatedGoal: SavingsGoal = {
+            ...goal,
+            savedAmount: Math.max(0, goal.savedAmount - target.amount),
+            updatedAt: new Date().toISOString(),
+          };
+          await putRecord('goals', updatedGoal);
+          setGoals((prev) => prev.map((g) => (g.id === updatedGoal.id ? updatedGoal : g)));
+        }
+      }
+
+      await deleteRecord('transactions', txId);
+      setTransactions((prev) => prev.filter((t) => t.id !== txId));
+      showToast('Movimiento eliminado');
+    },
+    [bills, goals, showToast, transactions]
+  );
+
+  const addBill = useCallback(
+    async (data: {
+      title: string;
+      categoryId: string;
+      expectedAmount: number;
+      dueDate: string;
+      recurring: boolean;
+      notes?: string;
+    }) => {
+      if (!activeProfile) return;
+      const now = new Date().toISOString();
+      const bill: BillItem = {
+        id: makeId('bill'),
+        profileId: activeProfile.id,
+        title: data.title.trim(),
+        categoryId: data.categoryId,
+        expectedAmount: data.expectedAmount,
+        dueDate: data.dueDate,
+        monthKey: monthKeyFromISO(data.dueDate),
+        status: 'pending',
+        recurring: data.recurring,
+        notes: data.notes?.trim() || undefined,
+        needsConfirmation: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await putRecord('bills', bill);
+      setBills((prev) => [bill, ...prev]);
+      showToast('Recibo o pago programado', 'success');
+    },
+    [activeProfile, showToast]
+  );
+
+  const deleteBill = useCallback(
+    async (billId: string) => {
+      const target = bills.find((b) => b.id === billId);
+      await deleteRecord('bills', billId);
+      setBills((prev) => prev.filter((b) => b.id !== billId));
+      if (target?.linkedTransactionId) {
+        await deleteRecord('transactions', target.linkedTransactionId);
+        setTransactions((prev) => prev.filter((t) => t.id !== target.linkedTransactionId));
+      }
+      showToast('Obligación eliminada');
+    },
+    [bills, showToast]
+  );
+
+  const payBill = useCallback(
+    async (
+      billId: string,
+      opts: { amount: number; date: string; receiptFile?: File | Blob | null }
+    ) => {
+      if (!activeProfile) return;
+      const bill = bills.find((b) => b.id === billId);
+      if (!bill) return;
+
+      const now = new Date().toISOString();
+      const txId = makeId('tx');
+      let receiptRecord: ReceiptRecord | undefined;
+
+      if (opts.receiptFile) {
+        const compressed = await compressReceiptImage(opts.receiptFile);
+        receiptRecord = {
+          id: makeId('rcp'),
+          profileId: activeProfile.id,
+          serviceName: bill.title,
+          monthKey: monthKeyFromISO(opts.date),
+          mimeType: compressed.mimeType,
+          width: compressed.width,
+          height: compressed.height,
+          originalSize: compressed.originalSize,
+          compressedSize: compressed.compressedSize,
+          linkedBillId: bill.id,
+          linkedTransactionId: txId,
+          createdAt: now,
+          blob: compressed.blob,
+        };
+        await putRecord('receipts', receiptRecord);
+        const { blob: _b, ...meta } = receiptRecord;
+        setReceiptsMeta((prev) => [meta, ...prev]);
+      }
+
+      const tx: FinanceTransaction = {
+        id: txId,
+        profileId: activeProfile.id,
+        type: 'expense',
+        title: `Pago recibo: ${bill.title}`,
+        amount: opts.amount,
+        date: opts.date,
+        monthKey: bill.monthKey,
+        categoryId: bill.categoryId,
+        linkedBillId: bill.id,
+        receiptId: receiptRecord?.id,
+        needsConfirmation: false,
+        createdAt: now,
+      };
+
+      const updatedBill: BillItem = {
+        ...bill,
+        status: 'paid',
+        paidAmount: opts.amount,
+        paidDate: opts.date,
+        linkedTransactionId: txId,
+        receiptId: receiptRecord?.id ?? bill.receiptId,
+        needsConfirmation: false,
+        updatedAt: now,
+      };
+
+      await Promise.all([putRecord('transactions', tx), putRecord('bills', updatedBill)]);
+      setTransactions((prev) => [tx, ...prev]);
+      setBills((prev) => prev.map((b) => (b.id === updatedBill.id ? updatedBill : b)));
+
+      showToast(
+        receiptRecord
+          ? `Pagado y comprobante archivado en Bóveda`
+          : `${bill.title} marcado como pagado`,
+        'success'
+      );
+    },
+    [activeProfile, bills, showToast]
+  );
+
+  const unpayBill = useCallback(
+    async (billId: string) => {
+      const bill = bills.find((b) => b.id === billId);
+      if (!bill) return;
+      const reverted: BillItem = {
+        ...bill,
+        status: 'pending',
+        paidAmount: undefined,
+        paidDate: undefined,
+        linkedTransactionId: undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      await putRecord('bills', reverted);
+      setBills((prev) => prev.map((b) => (b.id === reverted.id ? reverted : b)));
+      if (bill.linkedTransactionId) {
+        await deleteRecord('transactions', bill.linkedTransactionId);
+        setTransactions((prev) => prev.filter((t) => t.id !== bill.linkedTransactionId));
+      }
+      showToast('Pago revertido a pendiente');
+    },
+    [bills, showToast]
+  );
+
+  const generateRecurringBillsForMonth = useCallback(
+    async (targetMonthKey: string): Promise<number> => {
+      if (!activeProfile) return 0;
+      const prevMonthKey = shiftMonthKey(targetMonthKey, -1);
+      const existingTitles = new Set(
+        bills
+          .filter((b) => b.monthKey === targetMonthKey)
+          .map((b) => b.title.trim().toLowerCase())
+      );
+
+      // Look in previous month first, otherwise any recurring bill from earlier months
+      const recurringTemplates = new Map<string, BillItem>();
+      const sortedBills = [...bills].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+      for (const b of sortedBills) {
+        if (b.recurring && b.monthKey <= prevMonthKey) {
+          recurringTemplates.set(b.title.trim().toLowerCase(), b);
+        }
+      }
+
+      const now = new Date().toISOString();
+      const toCreate: BillItem[] = [];
+      for (const [key, tpl] of recurringTemplates.entries()) {
+        if (existingTitles.has(key)) continue;
+        toCreate.push({
+          id: makeId('bill'),
+          profileId: activeProfile.id,
+          title: tpl.title,
+          categoryId: tpl.categoryId,
+          expectedAmount: tpl.expectedAmount,
+          dueDate: clampDateToMonth(tpl.dueDate, targetMonthKey),
+          monthKey: targetMonthKey,
+          status: 'pending',
+          recurring: true,
+          notes: tpl.notes,
+          needsConfirmation: false,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      if (toCreate.length > 0) {
+        await putManyRecords('bills', toCreate);
+        setBills((prev) => [...toCreate, ...prev]);
+        showToast(`${toCreate.length} recibos recurrentes creados`, 'success');
+      } else {
+        showToast('No hay recibos recurrentes nuevos para generar');
+      }
+      return toCreate.length;
+    },
+    [activeProfile, bills, showToast]
+  );
+
+  const getReceiptBlobUrl = useCallback(
+    async (receiptId: string): Promise<{ url: string; meta: ReceiptMetadata } | null> => {
+      const rec = await getReceiptRecord(receiptId);
+      if (!rec) return null;
+      const { blob, ...meta } = rec;
+      const url = URL.createObjectURL(blob);
+      return { url, meta };
+    },
+    []
+  );
+
+  const deleteReceiptFromVault = useCallback(
+    async (receiptId: string) => {
+      await deleteRecord('receipts', receiptId);
+      setReceiptsMeta((prev) => prev.filter((r) => r.id !== receiptId));
+      const linkedBills = bills.filter((b) => b.receiptId === receiptId);
+      for (const b of linkedBills) {
+        const updated = { ...b, receiptId: undefined, updatedAt: new Date().toISOString() };
+        await putRecord('bills', updated);
+      }
+      setBills((prev) =>
+        prev.map((b) => (b.receiptId === receiptId ? { ...b, receiptId: undefined } : b))
+      );
+      showToast('Comprobante eliminado de la bóveda');
+    },
+    [bills, showToast]
+  );
+
+  // Wishlist CRUD
+  const addWishlistItem = useCallback(
+    async (data: {
+      title: string;
+      estimatedPrice: number;
+      priority: PriorityLevel;
+      categoryId: string;
+      notes?: string;
+    }) => {
+      if (!activeProfile) return;
+      const item: WishlistItem = {
+        id: makeId('wish'),
+        profileId: activeProfile.id,
+        title: data.title.trim(),
+        estimatedPrice: data.estimatedPrice,
+        priority: data.priority,
+        categoryId: data.categoryId,
+        status: 'wanted',
+        notes: data.notes?.trim() || undefined,
+        needsConfirmation: false,
+        createdAt: new Date().toISOString(),
+      };
+      await putRecord('wishlist', item);
+      setWishlist((prev) => [item, ...prev]);
+      showToast('Agregado a tu lista de deseos', 'success');
+    },
+    [activeProfile, showToast]
+  );
+
+  const markWishlistPurchased = useCallback(
+    async (id: string, finalPrice: number, date?: string) => {
+      if (!activeProfile) return;
+      const item = wishlist.find((w) => w.id === id);
+      if (!item) return;
+
+      const buyDate = date ?? todayISO();
+      const txId = makeId('tx');
+      const tx: FinanceTransaction = {
+        id: txId,
+        profileId: activeProfile.id,
+        type: 'expense',
+        title: `Compra: ${item.title}`,
+        amount: finalPrice,
+        date: buyDate,
+        monthKey: monthKeyFromISO(buyDate),
+        categoryId: item.categoryId,
+        linkedWishlistId: item.id,
+        needsConfirmation: false,
+        createdAt: new Date().toISOString(),
+      };
+
+      const updated: WishlistItem = {
+        ...item,
+        status: 'purchased',
+        purchasedDate: buyDate,
+        finalPrice,
+        linkedTransactionId: txId,
+        needsConfirmation: false,
+      };
+
+      await Promise.all([putRecord('transactions', tx), putRecord('wishlist', updated)]);
+      setTransactions((prev) => [tx, ...prev]);
+      setWishlist((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      showToast('Compra registrada como gasto', 'success');
+    },
+    [activeProfile, showToast, wishlist]
+  );
+
+  const deleteWishlistItem = useCallback(async (id: string) => {
+    await deleteRecord('wishlist', id);
+    setWishlist((prev) => prev.filter((w) => w.id !== id));
+  }, []);
+
+  // Goals CRUD
+  const addGoal = useCallback(
+    async (data: {
+      title: string;
+      emoji: string;
+      targetAmount: number;
+      savedAmount?: number;
+      targetDate?: string;
+      color: string;
+    }) => {
+      if (!activeProfile) return;
+      const now = new Date().toISOString();
+      const goal: SavingsGoal = {
+        id: makeId('goal'),
+        profileId: activeProfile.id,
+        title: data.title.trim(),
+        emoji: data.emoji || '🎯',
+        targetAmount: data.targetAmount,
+        savedAmount: data.savedAmount ?? 0,
+        targetDate: data.targetDate || undefined,
+        color: data.color,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await putRecord('goals', goal);
+      setGoals((prev) => [...prev, goal]);
+      showToast('Meta financiera creada', 'success');
+    },
+    [activeProfile, showToast]
+  );
+
+  const contributeToGoal = useCallback(
+    async (goalId: string, amount: number, date?: string) => {
+      if (!activeProfile || amount <= 0) return;
+      const goal = goals.find((g) => g.id === goalId);
+      if (!goal) return;
+      const payDate = date ?? todayISO();
+      const now = new Date().toISOString();
+
+      const tx: FinanceTransaction = {
+        id: makeId('tx'),
+        profileId: activeProfile.id,
+        type: 'goal_contribution',
+        title: `Abono a meta: ${goal.title}`,
+        amount,
+        date: payDate,
+        monthKey: monthKeyFromISO(payDate),
+        categoryId: 'otros_fin',
+        linkedGoalId: goal.id,
+        needsConfirmation: false,
+        createdAt: now,
+      };
+
+      const updated: SavingsGoal = {
+        ...goal,
+        savedAmount: goal.savedAmount + amount,
+        updatedAt: now,
+      };
+
+      await Promise.all([putRecord('transactions', tx), putRecord('goals', updated)]);
+      setTransactions((prev) => [tx, ...prev]);
+      setGoals((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      showToast(`Abono agregado a ${goal.title}`, 'success');
+    },
+    [activeProfile, goals, showToast]
+  );
+
+  const deleteGoal = useCallback(async (goalId: string) => {
+    await deleteRecord('goals', goalId);
+    setGoals((prev) => prev.filter((g) => g.id !== goalId));
+  }, []);
+
+  // Calendar CRUD
+  const addEvent = useCallback(
+    async (data: {
+      title: string;
+      date: string;
+      time?: string;
+      location?: string;
+      notes?: string;
+      color: string;
+    }) => {
+      if (!activeProfile) return;
+      const now = new Date().toISOString();
+      const evt: CalendarEvent = {
+        id: makeId('evt'),
+        profileId: activeProfile.id,
+        title: data.title.trim(),
+        date: data.date,
+        time: data.time || undefined,
+        location: data.location?.trim() || undefined,
+        notes: data.notes?.trim() || undefined,
+        color: data.color,
+        needsConfirmation: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await putRecord('events', evt);
+      setEvents((prev) => [...prev, evt]);
+      showToast('Evento guardado en agenda', 'success');
+    },
+    [activeProfile, showToast]
+  );
+
+  const updateEvent = useCallback(async (event: CalendarEvent) => {
+    const updated = { ...event, updatedAt: new Date().toISOString() };
+    await putRecord('events', updated);
+    setEvents((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+  }, []);
+
+  const deleteEvent = useCallback(async (eventId: string) => {
+    await deleteRecord('events', eventId);
+    setEvents((prev) => prev.filter((e) => e.id !== eventId));
+  }, []);
+
+  const toggleCalendarLayer = useCallback(
+    async (layer: 'showBills' | 'showTasks') => {
+      if (!activeProfile) return;
+      const updatedLayers = {
+        ...activeProfile.calendarLayers,
+        [layer]: !activeProfile.calendarLayers[layer],
+      };
+      await updateProfile({ calendarLayers: updatedLayers });
+    },
+    [activeProfile, updateProfile]
+  );
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      booting,
+      profiles,
+      activeProfile,
+      lockedProfile,
+      isLocked: lockedProfile !== null,
+      isOnline,
+      canInstallPwa: installPromptEvent !== null,
+      installPwa,
+      activeTab,
+      setActiveTab,
+      quickCaptureOpen,
+      setQuickCaptureOpen,
+      reviewOpen,
+      setReviewOpen,
+      settingsOpen,
+      setSettingsOpen,
+      tasks,
+      transactions,
+      bills,
+      receiptsMeta,
+      wishlist,
+      goals,
+      events,
+      unconfirmedItems,
+      toasts,
+      showToast,
+      dismissToast,
+      createProfile,
+      requestSwitchProfile,
+      unlockWithPin,
+      cancelPinSwitch,
+      lockCurrentProfile,
+      updateProfile,
+      setProfilePin,
+      deleteProfile,
+      refreshAfterImport,
+      commitParsedCapture,
+      confirmUnconfirmedItem,
+      confirmAllUnconfirmed,
+      deleteUnconfirmedItem,
+      rerouteUnconfirmedItem,
+      addTask,
+      updateTask,
+      toggleTaskComplete,
+      triageTask,
+      deleteTask,
+      addTransaction,
+      updateTransaction,
+      deleteTransaction,
+      addBill,
+      deleteBill,
+      payBill,
+      unpayBill,
+      generateRecurringBillsForMonth,
+      getReceiptBlobUrl,
+      deleteReceiptFromVault,
+      addWishlistItem,
+      markWishlistPurchased,
+      deleteWishlistItem,
+      addGoal,
+      contributeToGoal,
+      deleteGoal,
+      addEvent,
+      updateEvent,
+      deleteEvent,
+      toggleCalendarLayer,
+    }),
+    [
+      activeProfile,
+      activeTab,
+      addBill,
+      addEvent,
+      addGoal,
+      addTask,
+      addTransaction,
+      addWishlistItem,
+      bills,
+      booting,
+      cancelPinSwitch,
+      commitParsedCapture,
+      confirmAllUnconfirmed,
+      confirmUnconfirmedItem,
+      contributeToGoal,
+      createProfile,
+      deleteBill,
+      deleteEvent,
+      deleteGoal,
+      deleteProfile,
+      deleteReceiptFromVault,
+      deleteTask,
+      deleteTransaction,
+      deleteUnconfirmedItem,
+      deleteWishlistItem,
+      dismissToast,
+      events,
+      generateRecurringBillsForMonth,
+      getReceiptBlobUrl,
+      goals,
+      installPwa,
+      installPromptEvent,
+      isOnline,
+      loadIntoState,
+      lockCurrentProfile,
+      lockedProfile,
+      markWishlistPurchased,
+      payBill,
+      profiles,
+      quickCaptureOpen,
+      receiptsMeta,
+      refreshAfterImport,
+      requestSwitchProfile,
+      rerouteUnconfirmedItem,
+      reviewOpen,
+      setProfilePin,
+      settingsOpen,
+      showToast,
+      tasks,
+      toasts,
+      toggleCalendarLayer,
+      toggleTaskComplete,
+      transactions,
+      triageTask,
+      unconfirmedItems,
+      unlockWithPin,
+      unpayBill,
+      updateEvent,
+      updateProfile,
+      updateTask,
+      updateTransaction,
+      wishlist,
+    ]
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+};
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) {
+    throw new Error('useApp debe usarse dentro de <AppProvider>');
+  }
+  return ctx;
+}
