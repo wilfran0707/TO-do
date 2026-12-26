@@ -6,21 +6,23 @@ import {
   ChevronDown,
   ChevronUp,
   Flame,
+  Pencil,
   Plus,
   Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import { partitionTasksForToday } from '../engine/carryover';
 import { formatDateFullES, formatDateShortES, todayISO } from '../utils/dates';
-import type { UrgencyLevel } from '../types/models';
+import type { TaskItem, UrgencyLevel } from '../types/models';
+import { BottomSheet } from './BottomSheet';
 
 export const TasksView: React.FC = () => {
   const {
     activeProfile,
     tasks,
     addTask,
+    updateTask,
     toggleTaskComplete,
     triageTask,
     deleteTask,
@@ -33,9 +35,11 @@ export const TasksView: React.FC = () => {
   const [showUpcoming, setShowUpcoming] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
   const [showAddSheet, setShowAddSheet] = useState(false);
+  const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
 
-  // Add task form state
+  // Add / edit task form state
   const [title, setTitle] = useState('');
+  const [notes, setNotes] = useState('');
   const [catId, setCatId] = useState(activeProfile?.taskCategories[0]?.id ?? 'personal');
   const [urgency, setUrgency] = useState<UrgencyLevel>('normal');
   const [scheduledDate, setScheduledDate] = useState(todayISO());
@@ -54,23 +58,48 @@ export const TasksView: React.FC = () => {
   const unconfirmedTaskCount = unconfirmedItems.filter((i) => i.module === 'task').length;
 
   const openAddSheet = () => {
+    setEditingTask(null);
     setCatId(activeProfile.taskCategories[0]?.id ?? 'personal');
     setScheduledDate(today);
     setUrgency('normal');
     setTitle('');
+    setNotes('');
     setShowAddSheet(true);
   };
 
-  const handleCreateTask = async (e: React.FormEvent) => {
+  const openEditSheet = (task: TaskItem) => {
+    setEditingTask(task);
+    setTitle(task.title);
+    setNotes(task.notes ?? '');
+    setCatId(task.categoryId);
+    setUrgency(task.urgency);
+    setScheduledDate(task.scheduledDate);
+    setShowAddSheet(true);
+  };
+
+  const handleSaveTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    await addTask({
-      title,
-      categoryId: catId,
-      urgency,
-      scheduledDate,
-    });
+    if (editingTask) {
+      await updateTask({
+        ...editingTask,
+        title: title.trim(),
+        notes: notes.trim() || undefined,
+        categoryId: catId,
+        urgency,
+        scheduledDate,
+      });
+    } else {
+      await addTask({
+        title,
+        notes,
+        categoryId: catId,
+        urgency,
+        scheduledDate,
+      });
+    }
     setShowAddSheet(false);
+    setEditingTask(null);
   };
 
   return (
@@ -87,7 +116,7 @@ export const TasksView: React.FC = () => {
         <button
           type="button"
           onClick={openAddSheet}
-          className="min-h-[40px] px-3.5 rounded-xl bg-accent text-xs font-semibold flex items-center gap-1.5 shadow-sm shrink-0"
+          className="min-h-[44px] px-4 rounded-xl bg-accent text-xs font-semibold flex items-center gap-1.5 shadow-sm shrink-0"
         >
           <Plus className="w-4 h-4" />
           Nueva tarea
@@ -99,7 +128,7 @@ export const TasksView: React.FC = () => {
         <button
           type="button"
           onClick={() => setReviewOpen(true)}
-          className="w-full rounded-2xl bg-accent-soft border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left"
+          className="w-full min-h-[44px] rounded-2xl bg-accent-soft border px-3.5 py-2.5 flex items-center justify-between gap-2 text-left"
         >
           <span className="flex items-center gap-2 text-xs font-semibold">
             <Sparkles className="w-4 h-4 text-accent shrink-0" />
@@ -112,11 +141,11 @@ export const TasksView: React.FC = () => {
       )}
 
       {/* Filter pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
         <button
           type="button"
           onClick={() => setUrgencyFilter((prev) => (prev === 'high' ? 'all' : 'high'))}
-          className={`min-h-[34px] px-3 rounded-full border text-xs font-medium shrink-0 inline-flex items-center gap-1 transition ${
+          className={`min-h-[38px] px-3.5 rounded-full border text-xs font-medium shrink-0 inline-flex items-center gap-1 transition ${
             urgencyFilter === 'high'
               ? 'bg-red-100 border-red-300 text-red-800 dark:bg-red-500/20 dark:border-red-400/40 dark:text-red-200'
               : 'border-app text-muted bg-[var(--card)]'
@@ -128,7 +157,7 @@ export const TasksView: React.FC = () => {
         <button
           type="button"
           onClick={() => setCategoryFilter('all')}
-          className={`min-h-[34px] px-3 rounded-full border text-xs font-medium shrink-0 transition ${
+          className={`min-h-[38px] px-3.5 rounded-full border text-xs font-medium shrink-0 transition ${
             categoryFilter === 'all'
               ? 'bg-accent-soft border-[var(--accent)] font-semibold'
               : 'border-app text-muted bg-[var(--card)]'
@@ -141,7 +170,7 @@ export const TasksView: React.FC = () => {
             key={cat.id}
             type="button"
             onClick={() => setCategoryFilter((prev) => (prev === cat.id ? 'all' : cat.id))}
-            className={`min-h-[34px] px-3 rounded-full border text-xs font-medium shrink-0 inline-flex items-center gap-1 transition ${
+            className={`min-h-[38px] px-3.5 rounded-full border text-xs font-medium shrink-0 inline-flex items-center gap-1 transition ${
               categoryFilter === cat.id
                 ? 'bg-accent-soft border-[var(--accent)] font-semibold'
                 : 'border-app text-muted bg-[var(--card)]'
@@ -170,21 +199,29 @@ export const TasksView: React.FC = () => {
               <div
                 key={task.id}
                 data-testid="task-card"
-                className={`app-card rounded-2xl p-3.5 transition ${
+                className={`app-card rounded-2xl p-3 transition ${
                   needsTriage ? 'border-amber-400/70 dark:border-amber-400/50' : ''
                 }`}
               >
-                <div className="flex items-start gap-3">
+                <div className="flex items-start gap-1.5">
+                  {/* Enlarged 40x40 tap target for completion circle */}
                   <button
                     type="button"
                     onClick={() => void toggleTaskComplete(task.id)}
                     aria-label={`Marcar como completada: ${task.title}`}
-                    className="w-6 h-6 mt-0.5 rounded-full border-2 border-[var(--border)] flex items-center justify-center shrink-0 hover:border-[var(--accent)] transition"
+                    className="w-10 h-10 -ml-1 -mt-1 rounded-xl flex items-center justify-center shrink-0 hover:bg-[var(--surface-elevated)] transition"
                   >
-                    {task.completed && <Check className="w-3.5 h-3.5 text-accent" />}
+                    <span className="w-6 h-6 rounded-full border-2 border-[var(--border)] flex items-center justify-center">
+                      {task.completed && <Check className="w-3.5 h-3.5 text-accent" />}
+                    </span>
                   </button>
 
-                  <div className="min-w-0 flex-1">
+                  {/* Tapping task body opens Edit sheet */}
+                  <button
+                    type="button"
+                    onClick={() => openEditSheet(task)}
+                    className="min-w-0 flex-1 text-left py-0.5"
+                  >
                     <div className="flex items-center gap-1.5 flex-wrap mb-1">
                       {cat && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--surface-elevated)] text-muted">
@@ -222,49 +259,59 @@ export const TasksView: React.FC = () => {
 
                     <p className="text-sm font-semibold leading-snug">{task.title}</p>
                     {task.notes && <p className="text-xs text-subtle mt-1">{task.notes}</p>}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void deleteTask(task.id)}
-                    aria-label={`Eliminar tarea ${task.title}`}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-subtle hover:text-red-500 shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
                   </button>
+
+                  <div className="flex items-center shrink-0 -mr-1 -mt-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditSheet(task)}
+                      aria-label={`Editar tarea ${task.title}`}
+                      className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteTask(task.id)}
+                      aria-label={`Eliminar tarea ${task.title}`}
+                      className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 transition"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Smart overdue triage bar (>= 5 days carried over) */}
                 {needsTriage && (
-                  <div className="mt-3 pt-2.5 border-t border-app flex items-center gap-1.5 flex-wrap">
+                  <div className="mt-3 pt-2.5 border-t border-app flex items-center gap-2 flex-wrap">
                     <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 w-full mb-0.5">
                       Lleva varios días pendiente. ¿Qué hacemos?
                     </span>
                     <button
                       type="button"
                       onClick={() => void triageTask(task.id, 'today')}
-                      className="px-2.5 py-1.5 rounded-lg bg-accent-soft border text-[11px] font-semibold"
+                      className="min-h-[40px] px-3 rounded-xl bg-accent-soft border text-xs font-semibold"
                     >
                       Hacer hoy
                     </button>
                     <button
                       type="button"
                       onClick={() => void triageTask(task.id, 'tomorrow')}
-                      className="px-2.5 py-1.5 rounded-lg border border-app text-[11px] font-medium text-muted"
+                      className="min-h-[40px] px-3 rounded-xl border border-app text-xs font-medium text-muted"
                     >
                       Mañana
                     </button>
                     <button
                       type="button"
                       onClick={() => void triageTask(task.id, 'next_week')}
-                      className="px-2.5 py-1.5 rounded-lg border border-app text-[11px] font-medium text-muted"
+                      className="min-h-[40px] px-3 rounded-xl border border-app text-xs font-medium text-muted"
                     >
                       Próx. semana
                     </button>
                     <button
                       type="button"
                       onClick={() => void triageTask(task.id, 'discard')}
-                      className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-500/30 text-[11px] font-medium text-red-600 dark:text-red-300"
+                      className="min-h-[40px] px-3 rounded-xl border border-red-200 dark:border-red-500/30 text-xs font-medium text-red-600 dark:text-red-300"
                     >
                       Descartar
                     </button>
@@ -282,7 +329,7 @@ export const TasksView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowUpcoming((p) => !p)}
-            className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-muted"
+            className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between text-xs font-semibold text-muted"
           >
             <span className="tabular-nums">Próximas ({partitioned.upcoming.length})</span>
             {showUpcoming ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -292,21 +339,27 @@ export const TasksView: React.FC = () => {
               {partitioned.upcoming.map((task) => {
                 const cat = activeProfile.taskCategories.find((c) => c.id === task.categoryId);
                 return (
-                  <div key={task.id} className="px-4 py-3 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
+                  <div key={task.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditSheet(task)}
+                      className="min-w-0 flex-1 text-left py-1 pl-1"
+                    >
                       <p className="text-sm font-medium truncate">{task.title}</p>
                       <p className="text-[11px] text-subtle tabular-nums">
                         {formatDateShortES(task.scheduledDate, today)}
                         {cat ? ` · ${cat.emoji} ${cat.name}` : ''}
                       </p>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       onClick={() => void toggleTaskComplete(task.id)}
                       aria-label={`Completar ${task.title}`}
-                      className="w-8 h-8 rounded-full border border-app flex items-center justify-center shrink-0"
+                      className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 hover:bg-[var(--surface-elevated)]"
                     >
-                      <Check className="w-3.5 h-3.5 text-subtle" />
+                      <span className="w-6 h-6 rounded-full border border-app flex items-center justify-center">
+                        <Check className="w-3.5 h-3.5 text-subtle" />
+                      </span>
                     </button>
                   </div>
                 );
@@ -322,7 +375,7 @@ export const TasksView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowCompleted((p) => !p)}
-            className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-muted"
+            className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between text-xs font-semibold text-muted"
           >
             <span className="tabular-nums">
               Completadas hoy ({partitioned.completedToday.length})
@@ -332,14 +385,16 @@ export const TasksView: React.FC = () => {
           {showCompleted && (
             <div className="border-t border-app divide-y divide-[var(--border)]">
               {partitioned.completedToday.map((task) => (
-                <div key={task.id} className="px-4 py-3 flex items-center gap-3">
+                <div key={task.id} className="px-3 py-2 flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => void toggleTaskComplete(task.id)}
                     aria-label={`Desmarcar ${task.title}`}
-                    className="w-6 h-6 rounded-full bg-accent flex items-center justify-center shrink-0"
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    <span className="w-6 h-6 rounded-full bg-accent flex items-center justify-center">
+                      <Check className="w-3.5 h-3.5" />
+                    </span>
                   </button>
                   <p className="text-sm text-subtle line-through truncate">{task.title}</p>
                 </div>
@@ -349,102 +404,99 @@ export const TasksView: React.FC = () => {
         </section>
       )}
 
-      {/* Manual Add Task Sheet */}
-      {showAddSheet && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-end justify-center animate-fade-in"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddSheet(false);
-          }}
-        >
-          <form
-            role="dialog"
-            aria-modal="true"
-            aria-label="Nueva tarea"
-            onSubmit={handleCreateTask}
-            className="app-surface w-full max-w-[480px] rounded-t-3xl border-t border-app p-5 space-y-4 animate-sheet-up safe-bottom"
+      {/* Add / Edit Task Sheet */}
+      <BottomSheet
+        open={showAddSheet}
+        title={editingTask ? 'Editar tarea' : 'Nueva tarea'}
+        onClose={() => {
+          setShowAddSheet(false);
+          setEditingTask(null);
+        }}
+        footer={
+          <button
+            type="submit"
+            form="task-editor-form"
+            className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">Nueva tarea</h2>
-              <button
-                type="button"
-                onClick={() => setShowAddSheet(false)}
-                aria-label="Cerrar"
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-muted"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
+            {editingTask ? 'Guardar cambios' : 'Guardar tarea'}
+          </button>
+        }
+      >
+        <form id="task-editor-form" onSubmit={handleSaveTask} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-muted mb-1">Tarea</label>
             <input
               type="text"
               required
-              autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="¿Qué necesitas hacer?"
-              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm focus:outline-none focus:border-[var(--accent)]"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base focus:outline-none focus:border-[var(--accent)]"
             />
+          </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-muted mb-1">Categoría</label>
-                <select
-                  value={catId}
-                  onChange={(e) => setCatId(e.target.value)}
-                  className="w-full min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs font-medium"
-                >
-                  {activeProfile.taskCategories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.emoji} {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-muted mb-1">Fecha</label>
-                <input
-                  type="date"
-                  value={scheduledDate}
-                  onChange={(e) => setScheduledDate(e.target.value)}
-                  className="w-full min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs font-medium tabular-nums"
-                />
-              </div>
-            </div>
+          <div>
+            <label className="block text-xs font-semibold text-muted mb-1">Notas (opcional)</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Detalles extra…"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-app bg-[var(--card)] text-base resize-none focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setUrgency('normal')}
-                className={`min-h-[42px] rounded-xl border text-xs font-semibold ${
-                  urgency === 'normal' ? 'bg-accent-soft border-[var(--accent)]' : 'border-app text-muted'
-                }`}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-muted mb-1">Categoría</label>
+              <select
+                value={catId}
+                onChange={(e) => setCatId(e.target.value)}
+                className="w-full min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm font-medium"
               >
-                Puede esperar
-              </button>
-              <button
-                type="button"
-                onClick={() => setUrgency('high')}
-                className={`min-h-[42px] rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 ${
-                  urgency === 'high'
-                    ? 'bg-red-100 border-red-300 text-red-800 dark:bg-red-500/20 dark:text-red-200'
-                    : 'border-app text-muted'
-                }`}
-              >
-                <Flame className="w-3.5 h-3.5" />
-                Hoy sí o sí
-              </button>
+                {activeProfile.taskCategories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.emoji} {c.name}
+                  </option>
+                ))}
+              </select>
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-muted mb-1">Fecha</label>
+              <input
+                type="date"
+                value={scheduledDate}
+                onChange={(e) => setScheduledDate(e.target.value)}
+                className="w-full min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm font-medium tabular-nums"
+              />
+            </div>
+          </div>
 
+          <div className="grid grid-cols-2 gap-2.5">
             <button
-              type="submit"
-              className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm"
+              type="button"
+              onClick={() => setUrgency('normal')}
+              className={`min-h-[46px] rounded-xl border text-xs font-semibold ${
+                urgency === 'normal' ? 'bg-accent-soft border-[var(--accent)]' : 'border-app text-muted'
+              }`}
             >
-              Guardar tarea
+              Puede esperar
             </button>
-          </form>
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => setUrgency('high')}
+              className={`min-h-[46px] rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 ${
+                urgency === 'high'
+                  ? 'bg-red-100 border-red-300 text-red-800 dark:bg-red-500/20 dark:text-red-200'
+                  : 'border-app text-muted'
+              }`}
+            >
+              <Flame className="w-4 h-4" />
+              Hoy sí o sí
+            </button>
+          </div>
+        </form>
+      </BottomSheet>
     </div>
   );
 };

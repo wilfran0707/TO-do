@@ -9,8 +9,8 @@ import {
   Plus,
   Receipt,
   Trash2,
-  X,
 } from 'lucide-react';
+import { BottomSheet } from './BottomSheet';
 import { useApp } from '../state/AppContext';
 import {
   WEEKDAYS_SHORT_ES,
@@ -139,7 +139,7 @@ export const CalendarView: React.FC = () => {
             type="button"
             onClick={() => setMonthKey((m) => shiftMonthKey(m, -1))}
             aria-label="Mes anterior"
-            className="w-9 h-9 rounded-xl border border-app bg-[var(--card)] flex items-center justify-center text-muted"
+            className="w-10 h-10 rounded-xl border border-app bg-[var(--card)] flex items-center justify-center text-muted"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -147,7 +147,7 @@ export const CalendarView: React.FC = () => {
             type="button"
             onClick={() => setMonthKey((m) => shiftMonthKey(m, 1))}
             aria-label="Mes siguiente"
-            className="w-9 h-9 rounded-xl border border-app bg-[var(--card)] flex items-center justify-center text-muted"
+            className="w-10 h-10 rounded-xl border border-app bg-[var(--card)] flex items-center justify-center text-muted"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -155,9 +155,9 @@ export const CalendarView: React.FC = () => {
             type="button"
             onClick={openAddEvent}
             aria-label="Nuevo evento"
-            className="w-9 h-9 rounded-xl bg-accent flex items-center justify-center shadow-sm"
+            className="w-10 h-10 rounded-xl bg-accent flex items-center justify-center shadow-sm"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-5 h-5" />
           </button>
         </div>
       </div>
@@ -316,18 +316,18 @@ export const CalendarView: React.FC = () => {
                         )
                       }
                       aria-label={`Exportar recordatorio .ics de ${ev.title}`}
-                      className="min-h-[34px] px-2 rounded-xl border border-app text-[11px] font-medium text-muted inline-flex items-center gap-1"
+                      className="min-h-[40px] px-2.5 rounded-xl border border-app text-xs font-medium text-muted inline-flex items-center gap-1"
                     >
-                      <CalendarPlus className="w-3.5 h-3.5" />
+                      <CalendarPlus className="w-4 h-4" />
                       .ics
                     </button>
                     <button
                       type="button"
                       onClick={() => void deleteEvent(ev.id)}
                       aria-label={`Eliminar evento ${ev.title}`}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-subtle hover:text-red-500"
+                      className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-red-500"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -395,68 +395,64 @@ export const CalendarView: React.FC = () => {
       </section>
 
       {/* Add Event Modal */}
-      {showAddModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-end justify-center animate-fade-in"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddModal(false);
-          }}
-        >
-          <form
-            role="dialog"
-            aria-modal="true"
-            aria-label="Nuevo evento"
-            onSubmit={handleSaveEvent}
-            className="app-surface w-full max-w-[480px] rounded-t-3xl border-t border-app p-5 space-y-3.5 animate-sheet-up safe-bottom"
+      <BottomSheet
+        open={showAddModal}
+        title="Nuevo evento o cita"
+        onClose={() => setShowAddModal(false)}
+        footer={
+          <button
+            type="submit"
+            form="calendar-event-form"
+            className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">Nuevo evento o cita</h2>
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                aria-label="Cerrar"
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-muted"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
+            Guardar en agenda
+          </button>
+        }
+      >
+        <form id="calendar-event-form" onSubmit={handleSaveEvent} className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-semibold text-muted mb-1">Evento o cita</label>
             <input
               type="text"
               required
-              autoFocus
               value={eTitle}
               onChange={(e) => setETitle(e.target.value)}
               placeholder="Ej. Reunión de equipo, Cita médica"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
-            <div className="grid grid-cols-2 gap-3">
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-muted mb-1">Fecha</label>
               <input
                 type="date"
                 value={eDate}
                 onChange={(e) => setEDate(e.target.value)}
-                className="min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+                className="w-full min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-muted mb-1">Hora</label>
               <input
                 type="time"
                 value={eTime}
                 onChange={(e) => setETime(e.target.value)}
-                className="min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+                className="w-full min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
               />
             </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-muted mb-1">Lugar (opcional)</label>
             <input
               type="text"
               value={eLocation}
               onChange={(e) => setELocation(e.target.value)}
-              placeholder="Lugar (opcional)"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm"
+              placeholder="Lugar o enlace"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
-            <button type="submit" className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm">
-              Guardar en agenda
-            </button>
-          </form>
-        </div>
-      )}
+          </div>
+        </form>
+      </BottomSheet>
     </div>
   );
 };

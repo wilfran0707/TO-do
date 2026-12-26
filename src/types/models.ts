@@ -31,6 +31,17 @@ export interface CalendarLayerPrefs {
   showTasks: boolean;
 }
 
+export interface NotificationPrefs {
+  enabled: boolean;
+  eventMinutesBefore: number;
+  notifyBillsDue: boolean;
+  notifyUrgentTasks: boolean;
+  /** Optional private ntfy.sh topic for real closed-app push notifications without a custom server. */
+  ntfyTopic?: string;
+}
+
+export type SettingsSection = 'perfiles' | 'apariencia' | 'alertas' | 'categorias' | 'datos';
+
 export interface Profile {
   id: string;
   name: string;
@@ -44,6 +55,7 @@ export interface Profile {
   taskCategories: TaskCategory[];
   expenseCategories: ExpenseCategory[];
   calendarLayers: CalendarLayerPrefs;
+  notifications?: NotificationPrefs;
   createdAt: string;
 }
 

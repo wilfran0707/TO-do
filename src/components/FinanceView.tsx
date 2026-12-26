@@ -33,6 +33,8 @@ import {
 } from '../utils/dates';
 import { formatBytes } from '../utils/imageCompression';
 import { buildBillReminderIcs, downloadIcsFile } from '../utils/icsExport';
+import { parseDecimalInput, sanitizeDecimalInput } from '../utils/numericInput';
+import { BottomSheet } from './BottomSheet';
 import type {
   BillItem,
   FinanceSubTab,
@@ -224,7 +226,7 @@ export const FinanceView: React.FC = () => {
 
   const handleSaveTx = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amount = Number(fAmount);
+    const amount = parseDecimalInput(fAmount);
     if (!txModalType || !fTitle.trim() || !Number.isFinite(amount) || amount <= 0) return;
     await addTransaction({
       type: txModalType,
@@ -239,7 +241,7 @@ export const FinanceView: React.FC = () => {
   const handleUpdateTx = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTx) return;
-    const amount = Number(fAmount);
+    const amount = parseDecimalInput(fAmount);
     if (!fTitle.trim() || !Number.isFinite(amount) || amount <= 0) return;
     const isLinked = Boolean(
       editingTx.linkedBillId || editingTx.linkedGoalId || editingTx.linkedWishlistId
@@ -255,7 +257,7 @@ export const FinanceView: React.FC = () => {
   };
 
   const adjustAmountZero = (factor: 0.1 | 10) => {
-    const current = Number(fAmount);
+    const current = parseDecimalInput(fAmount);
     if (!Number.isFinite(current) || current <= 0) return;
     const rounded = Math.round(current * factor * 100) / 100;
     if (rounded > 0) {
@@ -265,7 +267,7 @@ export const FinanceView: React.FC = () => {
 
   const handleSaveBill = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amount = Number(fAmount);
+    const amount = parseDecimalInput(fAmount);
     if (!fTitle.trim() || !Number.isFinite(amount) || amount < 0) return;
     await addBill({
       title: fTitle,
@@ -287,7 +289,7 @@ export const FinanceView: React.FC = () => {
   const handleConfirmPay = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payingBill || fSaving) return;
-    const amount = Number(fAmount);
+    const amount = parseDecimalInput(fAmount);
     if (!Number.isFinite(amount) || amount <= 0) return;
     setFSaving(true);
     try {
@@ -305,7 +307,7 @@ export const FinanceView: React.FC = () => {
 
   const handleSaveWish = async (e: React.FormEvent) => {
     e.preventDefault();
-    const price = Number(fAmount);
+    const price = parseDecimalInput(fAmount);
     if (!fTitle.trim() || !Number.isFinite(price) || price <= 0) return;
     await addWishlistItem({
       title: fTitle,
@@ -319,7 +321,7 @@ export const FinanceView: React.FC = () => {
   const handleBuyWish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!buyingWish) return;
-    const finalPrice = Number(fAmount);
+    const finalPrice = parseDecimalInput(fAmount);
     if (!Number.isFinite(finalPrice) || finalPrice <= 0) return;
     await markWishlistPurchased(buyingWish.id, finalPrice, fDate);
     setBuyingWish(null);
@@ -327,7 +329,7 @@ export const FinanceView: React.FC = () => {
 
   const handleSaveGoal = async (e: React.FormEvent) => {
     e.preventDefault();
-    const target = Number(fAmount);
+    const target = parseDecimalInput(fAmount);
     if (!fTitle.trim() || !Number.isFinite(target) || target <= 0) return;
     await addGoal({
       title: fTitle,
@@ -342,7 +344,7 @@ export const FinanceView: React.FC = () => {
   const handleContributeGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!contributingGoal) return;
-    const amount = Number(fAmount);
+    const amount = parseDecimalInput(fAmount);
     if (!Number.isFinite(amount) || amount <= 0) return;
     await contributeToGoal(contributingGoal.id, amount, today);
     setContributingGoal(null);
@@ -364,12 +366,12 @@ export const FinanceView: React.FC = () => {
           </p>
           <h1 className="text-2xl font-bold tracking-tight leading-tight">Dinero y Bóveda</h1>
         </div>
-        <div className="flex items-center gap-1 bg-[var(--card)] border border-app rounded-xl p-1 shrink-0">
+        <div className="flex items-center gap-0.5 bg-[var(--card)] border border-app rounded-xl p-0.5 shrink-0">
           <button
             type="button"
             onClick={() => setMonthKey((m) => shiftMonthKey(m, -1))}
             aria-label="Mes anterior"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-muted"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -380,7 +382,7 @@ export const FinanceView: React.FC = () => {
             type="button"
             onClick={() => setMonthKey((m) => shiftMonthKey(m, 1))}
             aria-label="Mes siguiente"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-muted"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -533,8 +535,12 @@ export const FinanceView: React.FC = () => {
                   const isIncome = tx.type === 'income';
                   const isGoal = tx.type === 'goal_contribution';
                   return (
-                    <div key={tx.id} className="px-3.5 py-3 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      key={tx.id}
+                      onClick={() => openEditTxModal(tx)}
+                      className="px-2.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer active:bg-[var(--surface-elevated)] transition"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1 pl-1">
                         <span className="w-9 h-9 rounded-xl bg-[var(--surface-elevated)] flex items-center justify-center text-base shrink-0">
                           {isGoal ? '🎯' : cat?.emoji ?? '💸'}
                         </span>
@@ -546,7 +552,7 @@ export const FinanceView: React.FC = () => {
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center shrink-0">
                         <span
                           className={`text-sm font-bold tabular-nums mr-0.5 ${
                             isIncome
@@ -561,19 +567,25 @@ export const FinanceView: React.FC = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={() => openEditTxModal(tx)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditTxModal(tx);
+                          }}
                           aria-label={`Editar movimiento ${tx.title}`}
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
+                          className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
+                          <Pencil className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => void deleteTransaction(tx.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void deleteTransaction(tx.id);
+                          }}
                           aria-label={`Eliminar movimiento ${tx.title}`}
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-subtle hover:text-red-500 transition"
+                          className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 transition"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
@@ -847,9 +859,9 @@ export const FinanceView: React.FC = () => {
                             type="button"
                             onClick={() => openEditTxModal(tx)}
                             aria-label={`Editar movimiento ${tx.title}`}
-                            className="w-7 h-7 rounded-lg flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
+                            className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
+                            <Pencil className="w-4 h-4" />
                           </button>
                         </div>
                       </div>
@@ -959,9 +971,9 @@ export const FinanceView: React.FC = () => {
                               type="button"
                               onClick={() => void deleteBill(bill.id)}
                               aria-label={`Eliminar recibo ${bill.title}`}
-                              className="text-subtle hover:text-red-500 p-1"
+                              className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 ml-auto"
                             >
-                              <Trash2 className="w-3.5 h-3.5 inline" />
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
@@ -1179,9 +1191,9 @@ export const FinanceView: React.FC = () => {
                         type="button"
                         onClick={() => void deleteWishlistItem(item.id)}
                         aria-label={`Eliminar deseo ${item.title}`}
-                        className="text-subtle hover:text-red-500 p-1"
+                        className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 ml-auto"
                       >
-                        <Trash2 className="w-3.5 h-3.5 inline" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -1263,9 +1275,9 @@ export const FinanceView: React.FC = () => {
                         type="button"
                         onClick={() => void deleteGoal(g.id)}
                         aria-label={`Eliminar meta ${g.title}`}
-                        className="text-subtle hover:text-red-500 p-1"
+                        className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -1318,33 +1330,31 @@ export const FinanceView: React.FC = () => {
             <input
               type="text"
               required
-              autoFocus
               value={fTitle}
               onChange={(e) => setFTitle(e.target.value)}
               placeholder="Concepto"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               required
-              min="1"
-              step="any"
               value={fAmount}
-              onChange={(e) => setFAmount(e.target.value)}
+              onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
               placeholder={`Monto (${cur})`}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
             />
             <div className="grid grid-cols-2 gap-3">
               <input
                 type="date"
                 value={fDate}
                 onChange={(e) => setFDate(e.target.value)}
-                className="min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+                className="min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
               />
               <select
                 value={fCat}
                 onChange={(e) => setFCat(e.target.value)}
-                className="min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs"
+                className="min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm"
               >
                 {activeProfile.expenseCategories.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1353,7 +1363,7 @@ export const FinanceView: React.FC = () => {
                 ))}
               </select>
             </div>
-            <button type="submit" className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm">
+            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
               Guardar movimiento
             </button>
           </form>
@@ -1365,7 +1375,7 @@ export const FinanceView: React.FC = () => {
         const isLinked = Boolean(
           editingTx.linkedBillId || editingTx.linkedGoalId || editingTx.linkedWishlistId
         );
-        const parsedPreviewAmt = Number(fAmount);
+        const parsedPreviewAmt = parseDecimalInput(fAmount);
         const hasValidPreview = Number.isFinite(parsedPreviewAmt) && parsedPreviewAmt > 0;
 
         return (
@@ -1431,29 +1441,27 @@ export const FinanceView: React.FC = () => {
                   )}
                 </div>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   required
-                  autoFocus
-                  min="1"
-                  step="any"
                   value={fAmount}
-                  onChange={(e) => setFAmount(e.target.value)}
+                  onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
                   placeholder={`Monto (${cur})`}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base font-bold tabular-nums focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base font-bold tabular-nums focus:outline-none focus:border-[var(--accent)]"
                 />
                 {/* 1-tap zero fix helpers */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => adjustAmountZero(0.1)}
-                    className="min-h-[36px] rounded-xl border border-app bg-[var(--card)] text-xs font-semibold text-muted hover:border-[var(--accent)] tabular-nums transition"
+                    className="min-h-[40px] rounded-xl border border-app bg-[var(--card)] text-xs font-semibold text-muted hover:border-[var(--accent)] tabular-nums transition"
                   >
                     ÷10 · Quitar un cero
                   </button>
                   <button
                     type="button"
                     onClick={() => adjustAmountZero(10)}
-                    className="min-h-[36px] rounded-xl border border-app bg-[var(--card)] text-xs font-semibold text-muted hover:border-[var(--accent)] tabular-nums transition"
+                    className="min-h-[40px] rounded-xl border border-app bg-[var(--card)] text-xs font-semibold text-muted hover:border-[var(--accent)] tabular-nums transition"
                   >
                     ×10 · Agregar un cero
                   </button>
@@ -1504,21 +1512,19 @@ export const FinanceView: React.FC = () => {
             <input
               type="text"
               required
-              autoFocus
               value={fTitle}
               onChange={(e) => setFTitle(e.target.value)}
               placeholder="Ej. Agua, Luz, Tarjeta"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               required
-              min="0"
-              step="any"
               value={fAmount}
-              onChange={(e) => setFAmount(e.target.value)}
+              onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
               placeholder={`Valor estimado (${cur})`}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
             />
             <div className="grid grid-cols-2 gap-3">
               <input
@@ -1563,13 +1569,12 @@ export const FinanceView: React.FC = () => {
               <div>
                 <label className="block text-xs font-semibold text-muted mb-1">Monto pagado</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   required
-                  min="1"
-                  step="any"
                   value={fAmount}
-                  onChange={(e) => setFAmount(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
+                  onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
+                  className="w-full min-h-[46px] px-3 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
                 />
               </div>
               <div>
@@ -1623,32 +1628,30 @@ export const FinanceView: React.FC = () => {
             <input
               type="text"
               required
-              autoFocus
               value={fTitle}
               onChange={(e) => setFTitle(e.target.value)}
               placeholder="¿Qué quieres comprar?"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               required
-              min="1"
-              step="any"
               value={fAmount}
-              onChange={(e) => setFAmount(e.target.value)}
+              onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
               placeholder={`Precio estimado (${cur})`}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
             />
             <select
               value={fPriority}
               onChange={(e) => setFPriority(e.target.value as PriorityLevel)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-app bg-[var(--card)] text-xs font-medium"
+              className="w-full min-h-[46px] px-3 rounded-xl border border-app bg-[var(--card)] text-sm font-medium"
             >
               <option value="high">Prioridad alta</option>
               <option value="medium">Prioridad media</option>
               <option value="low">Prioridad baja</option>
             </select>
-            <button type="submit" className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm">
+            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
               Guardar deseo
             </button>
           </form>
@@ -1663,22 +1666,21 @@ export const FinanceView: React.FC = () => {
               Al confirmar se registrará automáticamente como un gasto de este mes.
             </p>
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               required
-              min="1"
-              step="any"
               value={fAmount}
-              onChange={(e) => setFAmount(e.target.value)}
+              onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
               placeholder="Precio final pagado"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
             />
             <input
               type="date"
               value={fDate}
               onChange={(e) => setFDate(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+              className="w-full min-h-[46px] px-3 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
             />
-            <button type="submit" className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm">
+            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
               Registrar gasto
             </button>
           </form>
@@ -1695,7 +1697,7 @@ export const FinanceView: React.FC = () => {
                   key={em}
                   type="button"
                   onClick={() => setFEmoji(em)}
-                  className={`w-10 h-10 rounded-xl border text-lg shrink-0 ${
+                  className={`w-11 h-11 rounded-xl border text-lg shrink-0 ${
                     fEmoji === em ? 'bg-accent-soft border-[var(--accent)]' : 'border-app'
                   }`}
                 >
@@ -1709,17 +1711,16 @@ export const FinanceView: React.FC = () => {
               value={fTitle}
               onChange={(e) => setFTitle(e.target.value)}
               placeholder="Ej. Fondo de emergencia, Viaje"
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               required
-              min="1"
-              step="any"
               value={fAmount}
-              onChange={(e) => setFAmount(e.target.value)}
+              onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
               placeholder={`Monto objetivo (${cur})`}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
             />
             <div>
               <label className="block text-xs font-semibold text-muted mb-1">
@@ -1729,10 +1730,10 @@ export const FinanceView: React.FC = () => {
                 type="date"
                 value={fDate}
                 onChange={(e) => setFDate(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+                className="w-full min-h-[46px] px-3 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
               />
             </div>
-            <button type="submit" className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm">
+            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
               Crear meta
             </button>
           </form>
@@ -1747,17 +1748,15 @@ export const FinanceView: React.FC = () => {
         >
           <form onSubmit={handleContributeGoal} className="space-y-3.5">
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               required
-              autoFocus
-              min="1"
-              step="any"
               value={fAmount}
-              onChange={(e) => setFAmount(e.target.value)}
+              onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
               placeholder={`Monto a apartar (${cur})`}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
             />
-            <button type="submit" className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm">
+            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
               Confirmar abono
             </button>
           </form>
@@ -1824,41 +1823,8 @@ const SheetModal: React.FC<{
   title: string;
   onClose: () => void;
   children: React.ReactNode;
-}> = ({ title, onClose, children }) => {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-black/45 flex items-end justify-center animate-fade-in"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="app-surface w-full max-w-[480px] rounded-t-3xl border-t border-app p-5 space-y-4 animate-sheet-up safe-bottom"
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar"
-            className="w-9 h-9 rounded-xl flex items-center justify-center text-muted"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-};
+}> = ({ title, onClose, children }) => (
+  <BottomSheet open title={title} onClose={onClose}>
+    {children}
+  </BottomSheet>
+);

@@ -1,18 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   Download,
   HardDrive,
   Lock,
   Monitor,
   Moon,
   Plus,
+  Send,
   ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
   Upload,
   UserPlus,
-  X,
 } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import { ACCENT_PALETTES, AVATAR_OPTIONS } from '../data/defaults';
@@ -24,7 +25,13 @@ import {
   isEncryptedBackupText,
 } from '../db/indexedDb';
 import { formatBytes } from '../utils/imageCompression';
+import {
+  getEffectiveNotificationPrefs,
+  getNotificationCapabilities,
+  sanitizeNtfyTopic,
+} from '../utils/notifications';
 import type { AccentPalette, CurrencyCode, StartScreen, ThemeMode } from '../types/models';
+import { BottomSheet } from './BottomSheet';
 
 export const ProfileSettingsModal: React.FC = () => {
   const {
@@ -32,6 +39,14 @@ export const ProfileSettingsModal: React.FC = () => {
     activeProfile,
     settingsOpen,
     setSettingsOpen,
+    settingsSection,
+    setSettingsSection,
+    notificationPermission,
+    enableNotifications,
+    sendTestNotification,
+    updateNotificationPrefs,
+    sendTestNtfyPush,
+    scheduleNtfyForUpcoming,
     createProfile,
     requestSwitchProfile,
     lockCurrentProfile,
@@ -44,8 +59,11 @@ export const ProfileSettingsModal: React.FC = () => {
     showToast,
   } = useApp();
 
-  const [section, setSection] = useState<'perfiles' | 'apariencia' | 'categorias' | 'datos'>('perfiles');
+  const section = settingsSection;
+  const setSection = setSettingsSection;
   const [storageInfo, setStorageInfo] = useState<{ usage: number; quota: number } | null>(null);
+  const [ntfyTopicDraft, setNtfyTopicDraft] = useState('');
+  const [ntfyBusy, setNtfyBusy] = useState(false);
 
   // Create profile form
   const [showNewProfile, setShowNewProfile] = useState(false);
@@ -73,14 +91,14 @@ export const ProfileSettingsModal: React.FC = () => {
   useEffect(() => {
     if (!settingsOpen) return;
     getStorageEstimate().then(setStorageInfo);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSettingsOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [settingsOpen, setSettingsOpen]);
+    if (activeProfile) {
+      setNtfyTopicDraft(getEffectiveNotificationPrefs(activeProfile).ntfyTopic ?? '');
+    }
+  }, [activeProfile, settingsOpen]);
 
-  if (!settingsOpen || !activeProfile) return null;
+  if (!activeProfile) return null;
+  const notifPrefs = getEffectiveNotificationPrefs(activeProfile);
+  const caps = getNotificationCapabilities();
 
   const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,47 +191,29 @@ export const ProfileSettingsModal: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end justify-center animate-fade-in"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) setSettingsOpen(false);
-      }}
+    <BottomSheet
+      open={settingsOpen}
+      title="Perfiles y ajustes"
+      onClose={() => setSettingsOpen(false)}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Perfiles y ajustes"
-        className="app-surface w-full max-w-[480px] rounded-t-3xl border-t border-app shadow-2xl max-h-[90dvh] flex flex-col animate-sheet-up safe-bottom"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-app">
-          <h2 className="text-base font-bold">Perfiles y ajustes</h2>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(false)}
-            aria-label="Cerrar ajustes"
-            className="w-10 h-10 rounded-xl flex items-center justify-center text-muted"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
+      <div className="space-y-4">
         {/* Section Tabs */}
-        <div className="grid grid-cols-4 gap-1 px-4 py-2.5 border-b border-app">
+        <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
           {(
             [
               { id: 'perfiles', label: 'Perfiles' },
               { id: 'apariencia', label: 'Estilo' },
-              { id: 'categorias', label: 'Categorías' },
-              { id: 'datos', label: 'Respaldo' },
+              { id: 'alertas', label: 'Alertas' },
+              { id: 'categorias', label: 'Categ.' },
+              { id: 'datos', label: 'Datos' },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setSection(t.id)}
-              className={`min-h-[34px] rounded-xl text-[11px] font-semibold transition ${
-                section === t.id ? 'bg-accent-soft border' : 'text-muted'
+              className={`min-h-[38px] px-1 rounded-xl text-[11px] font-semibold transition truncate ${
+                section === t.id ? 'bg-[var(--card)] shadow-sm text-accent' : 'text-muted'
               }`}
             >
               {t.label}
@@ -221,7 +221,7 @@ export const ProfileSettingsModal: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <div className="space-y-4">
           {/* PERFILES */}
           {section === 'perfiles' && (
             <>
@@ -519,6 +519,189 @@ export const ProfileSettingsModal: React.FC = () => {
             </div>
           )}
 
+          {/* ALERTAS Y NOTIFICACIONES */}
+          {section === 'alertas' && (
+            <div className="space-y-4">
+              <div className="app-card rounded-2xl p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold flex items-center gap-1.5">
+                      <Bell className="w-4 h-4 text-accent" />
+                      Notificaciones en este celular
+                    </p>
+                    <p className="text-[11px] text-subtle mt-0.5 leading-snug">
+                      Estado:{' '}
+                      <strong className="font-semibold text-[var(--text)]">
+                        {notificationPermission === 'granted'
+                          ? 'Permitidas'
+                          : notificationPermission === 'denied'
+                            ? 'Bloqueadas en el navegador'
+                            : notificationPermission === 'unsupported'
+                              ? 'Requiere app instalada / ntfy'
+                              : 'Sin activar'}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+
+                {caps.isIos && !caps.isStandalone && (
+                  <p className="text-[11px] px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 dark:bg-amber-500/15 dark:border-amber-400/30 dark:text-amber-200 leading-snug">
+                    En <strong>iPhone</strong>, primero agrega Flujo a la pantalla de inicio
+                    (Compartir → “Agregar a pantalla de inicio”) para habilitar alertas.
+                  </p>
+                )}
+
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <span className="text-xs font-semibold">Activar recordatorios automáticos</span>
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.enabled && notificationPermission === 'granted'}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        void enableNotifications();
+                      } else {
+                        void updateNotificationPrefs({ enabled: false });
+                      }
+                    }}
+                    className="w-5 h-5 accent-[var(--accent)] shrink-0"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => void sendTestNotification()}
+                  className="w-full min-h-[44px] rounded-xl bg-accent-soft border text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Bell className="w-4 h-4 text-accent" />
+                  Probar notificación ahora
+                </button>
+              </div>
+
+              <div className="app-card rounded-2xl p-4 space-y-3">
+                <p className="text-xs font-bold">Qué quieres recordar</p>
+                <div>
+                  <label className="block text-xs text-muted mb-1">
+                    Avisar antes de cada evento o cita
+                  </label>
+                  <select
+                    value={notifPrefs.eventMinutesBefore}
+                    onChange={(e) =>
+                      void updateNotificationPrefs({
+                        eventMinutesBefore: Number(e.target.value),
+                      })
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-app bg-[var(--card)] text-sm font-medium"
+                  >
+                    <option value={15}>15 minutos antes</option>
+                    <option value={30}>30 minutos antes</option>
+                    <option value={60}>1 hora antes</option>
+                  </select>
+                </div>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-xs font-medium">Recibos que vencen hoy o mañana</span>
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.notifyBillsDue}
+                    onChange={(e) =>
+                      void updateNotificationPrefs({ notifyBillsDue: e.target.checked })
+                    }
+                    className="w-5 h-5 accent-[var(--accent)] shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-xs font-medium">Tareas urgentes del día (Hoy sí o sí)</span>
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.notifyUrgentTasks}
+                    onChange={(e) =>
+                      void updateNotificationPrefs({ notifyUrgentTasks: e.target.checked })
+                    }
+                    className="w-5 h-5 accent-[var(--accent)] shrink-0"
+                  />
+                </label>
+              </div>
+
+              {/* Opt-in real closed-app push via ntfy.sh */}
+              <div className="app-card rounded-2xl p-4 space-y-3">
+                <div>
+                  <p className="text-xs font-bold flex items-center gap-1.5">
+                    <Send className="w-4 h-4 text-accent" />
+                    Alertas con la app cerrada (ntfy gratis)
+                  </p>
+                  <p className="text-[11px] text-subtle mt-1 leading-relaxed">
+                    Como GitHub Pages no tiene servidor propio, para que tu celular suene
+                    exacto incluso con Flujo <strong>completamente cerrada</strong>:
+                    instala la app gratuita <strong>ntfy</strong> en iPhone/Android, suscríbete
+                    a un nombre de canal secreto y pégalo aquí.
+                  </p>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={ntfyTopicDraft}
+                    onChange={(e) => setNtfyTopicDraft(e.target.value)}
+                    placeholder="Ej. flujo-ana-9482k"
+                    aria-label="Canal privado ntfy"
+                    className="flex-1 min-h-[44px] px-3 rounded-xl border border-app bg-transparent text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = sanitizeNtfyTopic(ntfyTopicDraft);
+                      setNtfyTopicDraft(clean);
+                      void updateNotificationPrefs({ ntfyTopic: clean });
+                      showToast(clean ? 'Canal ntfy guardado' : 'Canal ntfy quitado', 'success');
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-accent text-xs font-semibold shrink-0"
+                  >
+                    Guardar
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={ntfyBusy}
+                    onClick={async () => {
+                      setNtfyBusy(true);
+                      try {
+                        await sendTestNtfyPush(ntfyTopicDraft);
+                      } finally {
+                        setNtfyBusy(false);
+                      }
+                    }}
+                    className="min-h-[42px] rounded-xl border border-app text-xs font-semibold disabled:opacity-50"
+                  >
+                    Probar push
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ntfyBusy}
+                    onClick={async () => {
+                      setNtfyBusy(true);
+                      try {
+                        await scheduleNtfyForUpcoming(ntfyTopicDraft);
+                      } finally {
+                        setNtfyBusy(false);
+                      }
+                    }}
+                    className="min-h-[42px] rounded-xl bg-accent-soft border text-xs font-semibold disabled:opacity-50"
+                  >
+                    Programar 72 h
+                  </button>
+                </div>
+
+                <p className="text-[10px] text-subtle leading-snug">
+                  Usa un nombre largo y privado (no compartible). Solo se envían tus títulos de
+                  recordatorio a ntfy.sh cuando usas este canal opcional.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* CATEGORÍAS */}
           {section === 'categorias' && (
             <div className="space-y-4">
@@ -700,6 +883,6 @@ export const ProfileSettingsModal: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

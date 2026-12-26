@@ -13,18 +13,30 @@ import type {
   CaptureTargetModule,
   FinanceTransaction,
   MainTab,
+  NotificationPrefs,
   ParsedCaptureItem,
   PriorityLevel,
   Profile,
   ReceiptMetadata,
   ReceiptRecord,
   SavingsGoal,
+  SettingsSection,
   TaskItem,
   TransactionType,
   UnconfirmedItemRef,
   UrgencyLevel,
   WishlistItem,
 } from '../types/models';
+import {
+  buildDueReminderAlerts,
+  buildUpcomingScheduledAlerts,
+  getEffectiveNotificationPrefs,
+  getNotificationCapabilities,
+  requestNotificationPermission,
+  sanitizeNtfyTopic,
+  sendNtfyPush,
+  showLocalNotification,
+} from '../utils/notifications';
 import {
   deleteProfileCascade,
   deleteRecord,
@@ -82,6 +94,17 @@ interface AppContextValue {
   setReviewOpen: (open: boolean) => void;
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
+  settingsSection: SettingsSection;
+  setSettingsSection: (section: SettingsSection) => void;
+  openSettings: (section?: SettingsSection) => void;
+
+  // Notifications
+  notificationPermission: NotificationPermission | 'unsupported';
+  enableNotifications: () => Promise<boolean>;
+  sendTestNotification: () => Promise<boolean>;
+  updateNotificationPrefs: (patch: Partial<NotificationPrefs>) => Promise<void>;
+  sendTestNtfyPush: (topicOverride?: string) => Promise<void>;
+  scheduleNtfyForUpcoming: (topicOverride?: string) => Promise<number>;
 
   tasks: TaskItem[];
   transactions: FinanceTransaction[];
@@ -230,6 +253,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('perfiles');
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getNotificationCapabilities().permission);
+
+  const openSettings = useCallback((section: SettingsSection = 'perfiles') => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
 
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
@@ -505,6 +537,199 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [activeProfile]
   );
 
+  // Sync scheduled alerts to IndexedDB meta so Service Worker periodicsync can read them offline
+  useEffect(() => {
+    if (!activeProfile || lockedProfile) return;
+    const prefs = getEffectiveNotificationPrefs(activeProfile);
+    if (!prefs.enabled) {
+      void setMeta('scheduledAlerts', []);
+      return;
+    }
+    const alerts = buildUpcomingScheduledAlerts(
+      prefs,
+      events,
+      bills,
+      tasks,
+      new Date(),
+      activeProfile.currency
+    );
+    void setMeta('scheduledAlerts', alerts);
+  }, [activeProfile, bills, events, lockedProfile, tasks]);
+
+  // Fire due notifications on startup, every 60s, and when returning to the app
+  useEffect(() => {
+    if (!activeProfile || lockedProfile) return;
+    const prefs = getEffectiveNotificationPrefs(activeProfile);
+    if (!prefs.enabled) return;
+
+    let cancelled = false;
+    const checkDue = async () => {
+      if (cancelled) return;
+      const cap = getNotificationCapabilities();
+      setNotificationPermission(cap.permission);
+      if (cap.permission !== 'granted') return;
+
+      const due = buildDueReminderAlerts(
+        prefs,
+        events,
+        bills,
+        tasks,
+        new Date(),
+        activeProfile.currency
+      );
+      if (due.length === 0) return;
+
+      const sentList = (await getMeta<string[]>('sentNotificationIds')) ?? [];
+      const sentSet = new Set(Array.isArray(sentList) ? sentList : []);
+      let changed = false;
+
+      for (const alert of due) {
+        if (sentSet.has(alert.id)) continue;
+        const ok = await showLocalNotification(alert.title, alert.body, alert.id);
+        if (ok) {
+          sentSet.add(alert.id);
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        await setMeta('sentNotificationIds', Array.from(sentSet).slice(-120));
+      }
+    };
+
+    void checkDue();
+    const interval = window.setInterval(() => void checkDue(), 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void checkDue();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [activeProfile, bills, events, lockedProfile, tasks]);
+
+  const updateNotificationPrefs = useCallback(
+    async (patch: Partial<NotificationPrefs>) => {
+      if (!activeProfile) return;
+      const next = { ...getEffectiveNotificationPrefs(activeProfile), ...patch };
+      if (next.ntfyTopic !== undefined) {
+        next.ntfyTopic = sanitizeNtfyTopic(next.ntfyTopic);
+      }
+      await updateProfile({ notifications: next });
+    },
+    [activeProfile, updateProfile]
+  );
+
+  const enableNotifications = useCallback(async (): Promise<boolean> => {
+    const perm = await requestNotificationPermission();
+    setNotificationPermission(perm);
+    if (perm === 'granted') {
+      await updateNotificationPrefs({ enabled: true });
+      showToast('Notificaciones activadas en este dispositivo', 'success');
+      return true;
+    }
+    if (perm === 'denied') {
+      showToast('Permiso bloqueado. Actívalo en los ajustes del navegador.', 'warning');
+    } else if (perm === 'unsupported') {
+      showToast('Este navegador requiere instalar la app o usar ntfy.', 'warning');
+    }
+    return false;
+  }, [showToast, updateNotificationPrefs]);
+
+  const sendTestNotification = useCallback(async (): Promise<boolean> => {
+    let perm = getNotificationCapabilities().permission;
+    if (perm === 'default') {
+      perm = await requestNotificationPermission();
+      setNotificationPermission(perm);
+    }
+    if (perm !== 'granted') {
+      showToast('Primero activa el permiso de notificaciones.', 'warning');
+      return false;
+    }
+    const ok = await showLocalNotification(
+      'Flujo · Prueba de notificación',
+      '¡Listo! Tus recordatorios están funcionando en este dispositivo.',
+      `flujo-test-${Date.now()}`
+    );
+    if (ok) showToast('Notificación de prueba enviada', 'success');
+    else showToast('No se pudo mostrar la notificación.', 'warning');
+    return ok;
+  }, [showToast]);
+
+  const sendTestNtfyPush = useCallback(
+    async (topicOverride?: string) => {
+      const topic = sanitizeNtfyTopic(
+        topicOverride ?? getEffectiveNotificationPrefs(activeProfile).ntfyTopic ?? ''
+      );
+      if (!topic) {
+        showToast('Escribe primero un nombre de canal privado.', 'warning');
+        return;
+      }
+      const res = await sendNtfyPush(topic, {
+        title: 'Flujo · Push con app cerrada',
+        body: '¡Conexión exitosa! Recibirás alertas aunque Flujo esté cerrada.',
+        clickUrl: window.location.href,
+      });
+      if (res.ok) {
+        showToast('Push de prueba enviado a tu canal ntfy', 'success');
+      } else {
+        showToast(res.error || 'No se pudo enviar la prueba push', 'warning');
+      }
+    },
+    [activeProfile, showToast]
+  );
+
+  const scheduleNtfyForUpcoming = useCallback(
+    async (topicOverride?: string): Promise<number> => {
+      if (!activeProfile) return 0;
+      const prefs = getEffectiveNotificationPrefs(activeProfile);
+      const topic = sanitizeNtfyTopic(topicOverride ?? prefs.ntfyTopic ?? '');
+      if (!topic) {
+        showToast('Escribe primero un canal privado de ntfy.', 'warning');
+        return 0;
+      }
+      const upcoming = buildUpcomingScheduledAlerts(
+        { ...prefs, enabled: true },
+        events,
+        bills,
+        tasks,
+        new Date(),
+        activeProfile.currency
+      );
+      if (upcoming.length === 0) {
+        showToast('No hay eventos, recibos o tareas urgentes en las próximas 72 h.');
+        return 0;
+      }
+
+      let sent = 0;
+      const clickUrl = window.location.href;
+      for (const alert of upcoming.slice(0, 12)) {
+        const res = await sendNtfyPush(topic, {
+          title: alert.title,
+          body: alert.body,
+          atUnixSeconds: Math.floor(alert.triggerAt / 1000),
+          clickUrl,
+        });
+        if (res.ok) sent += 1;
+      }
+
+      if (sent > 0) {
+        showToast(
+          `${sent} ${sent === 1 ? 'alerta programada' : 'alertas programadas'} con app cerrada`,
+          'success'
+        );
+      } else {
+        showToast('No se pudieron programar alertas en ntfy.sh.', 'warning');
+      }
+      return sent;
+    },
+    [activeProfile, bills, events, showToast, tasks]
+  );
+
   const setProfilePin = useCallback(
     async (newPin: string | null) => {
       if (!activeProfile) return;
@@ -690,6 +915,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (newTxs.length) setTransactions((prev) => [...newTxs, ...prev]);
       if (newWishes.length) setWishlist((prev) => [...newWishes, ...prev]);
       if (newEvents.length) setEvents((prev) => [...newEvents, ...prev]);
+
+      // Non-blocking ntfy scheduling for captured events/bills
+      const prefs = getEffectiveNotificationPrefs(activeProfile);
+      if (prefs.ntfyTopic && (newEvents.length > 0 || newBills.length > 0)) {
+        const alerts = buildUpcomingScheduledAlerts(
+          { ...prefs, enabled: true },
+          newEvents,
+          newBills,
+          [],
+          new Date(),
+          activeProfile.currency
+        );
+        for (const alert of alerts.slice(0, 6)) {
+          void sendNtfyPush(prefs.ntfyTopic, {
+            title: alert.title,
+            body: alert.body,
+            atUnixSeconds: Math.floor(alert.triggerAt / 1000),
+            clickUrl: window.location.href,
+          });
+        }
+      }
 
       setQuickCaptureOpen(false);
       showToast(
@@ -1159,6 +1405,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await putRecord('bills', bill);
       setBills((prev) => [bill, ...prev]);
       showToast('Recibo o pago programado', 'success');
+
+      const prefs = getEffectiveNotificationPrefs(activeProfile);
+      if (prefs.ntfyTopic) {
+        const billAlerts = buildUpcomingScheduledAlerts(
+          { ...prefs, enabled: true, notifyBillsDue: true },
+          [],
+          [bill],
+          [],
+          new Date(),
+          activeProfile.currency
+        );
+        for (const alert of billAlerts) {
+          void sendNtfyPush(prefs.ntfyTopic, {
+            title: alert.title,
+            body: alert.body,
+            atUnixSeconds: Math.floor(alert.triggerAt / 1000),
+            clickUrl: window.location.href,
+          });
+        }
+      }
     },
     [activeProfile, showToast]
   );
@@ -1528,6 +1794,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await putRecord('events', evt);
       setEvents((prev) => [...prev, evt]);
       showToast('Evento guardado en agenda', 'success');
+
+      // Non-blocking ntfy closed-app scheduling when user configured a private topic
+      const prefs = getEffectiveNotificationPrefs(activeProfile);
+      if (prefs.ntfyTopic) {
+        const [evAlert] = buildUpcomingScheduledAlerts(
+          { ...prefs, enabled: true },
+          [evt],
+          [],
+          [],
+          new Date(),
+          activeProfile.currency
+        );
+        if (evAlert) {
+          void sendNtfyPush(prefs.ntfyTopic, {
+            title: evAlert.title,
+            body: evAlert.body,
+            atUnixSeconds: Math.floor(evAlert.triggerAt / 1000),
+            clickUrl: window.location.href,
+          });
+        }
+      }
     },
     [activeProfile, showToast]
   );
@@ -1573,6 +1860,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setReviewOpen,
       settingsOpen,
       setSettingsOpen,
+      settingsSection,
+      setSettingsSection,
+      openSettings,
+      notificationPermission,
+      enableNotifications,
+      sendTestNotification,
+      updateNotificationPrefs,
+      sendTestNtfyPush,
+      scheduleNtfyForUpcoming,
       tasks,
       transactions,
       bills,
@@ -1651,6 +1947,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deleteUnconfirmedItem,
       deleteWishlistItem,
       dismissToast,
+      enableNotifications,
       events,
       generateRecurringBillsForMonth,
       getReceiptBlobUrl,
@@ -1662,6 +1959,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lockCurrentProfile,
       lockedProfile,
       markWishlistPurchased,
+      notificationPermission,
+      openSettings,
       payBill,
       profiles,
       quickCaptureOpen,
@@ -1670,8 +1969,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       requestSwitchProfile,
       rerouteUnconfirmedItem,
       reviewOpen,
+      scheduleNtfyForUpcoming,
+      sendTestNotification,
+      sendTestNtfyPush,
       setProfilePin,
       settingsOpen,
+      settingsSection,
       showToast,
       tasks,
       toasts,
@@ -1683,6 +1986,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unlockWithPin,
       unpayBill,
       updateEvent,
+      updateNotificationPrefs,
       updateProfile,
       updateTask,
       updateTransaction,
