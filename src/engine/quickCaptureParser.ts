@@ -327,6 +327,16 @@ function extractDate(
     }
   }
 
+  // "fin de mes"
+  if (/\bfin\s+de\s+mes\b/.test(norm)) {
+    const endOfMonth = new Date(referenceDate.getFullYear(), referenceDate.getMonth() + 1, 0);
+    return {
+      date: formatISO(endOfMonth),
+      hasExplicitDate: true,
+      matchedText: 'fin de mes',
+    };
+  }
+
   // Weekday names: "el jueves", "viernes", "proximo lunes"
   const wdMatch = norm.match(
     /\b(?:(?:el|para\s+el|este|proximo)\s+)?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/
@@ -343,11 +353,47 @@ function extractDate(
     };
   }
 
+  // Bare day of month: "el 28", "para el 15", "el dia 5" (avoid matching amounts or times)
+  const bareDayMatch = norm.match(
+    /\b(?:para\s+el|el\s+dia|el)\s+([1-9]|[12]\d|3[01])(?![.,]\d|\s*(?:mil|k|pesos|dolares|euros|soles|cop|usd|mxn|eur|pen|a\.?\s*m|p\.?\s*m|:))\b/
+  );
+  if (bareDayMatch) {
+    const targetDay = Number(bareDayMatch[1]);
+    let year = referenceDate.getFullYear();
+    let month = referenceDate.getMonth();
+    const maxCurrent = new Date(year, month + 1, 0).getDate();
+    let candidate = new Date(year, month, Math.min(targetDay, maxCurrent));
+    if (formatISO(candidate) < today) {
+      month += 1;
+      if (month > 11) {
+        month = 0;
+        year += 1;
+      }
+      const maxNext = new Date(year, month + 1, 0).getDate();
+      candidate = new Date(year, month, Math.min(targetDay, maxNext));
+    }
+    return {
+      date: formatISO(candidate),
+      hasExplicitDate: true,
+      matchedText: bareDayMatch[0],
+    };
+  }
+
   return { date: today, hasExplicitDate: false };
 }
 
-function detectUrgency(text: string): UrgencyLevel {
+function detectUrgency(
+  text: string,
+  resolvedDate: string,
+  todayIso: string,
+  hasExplicitDate: boolean
+): UrgencyLevel {
   const norm = stripAccents(text);
+  if (
+    /\b(puede\s+esperar|sin\s+afan|sin\s+prisa|cuando\s+pueda|no\s+es\s+urgente)\b/.test(norm)
+  ) {
+    return 'normal';
+  }
   if (
     /\b(urgente|hoy\s+si\s+o\s+si|prioridad|importante|asap|impostergable|ahora\s+mismo|inmediato)\b/.test(
       norm
@@ -355,7 +401,25 @@ function detectUrgency(text: string): UrgencyLevel {
   ) {
     return 'high';
   }
+  // Anything scheduled for today or given an explicit target date is automatically "Hoy sí o sí" on its day
+  if (resolvedDate === todayIso || hasExplicitDate) {
+    return 'high';
+  }
   return 'normal';
+}
+
+function stripTrailingDatePhrase(title: string): string {
+  const cleaned = title
+    .replace(
+      /\s+(?:(?:para\s+el|el\s+d[ií]a|el)\s+(?:[1-9]|[12]\d|3[01])|para\s+hoy|para\s+mañana|para\s+manana|para\s+pasado\s+mañana|para\s+pasado\s+manana|fin\s+de\s+mes|hoy|mañana|manana|pasado\s+mañana|pasado\s+manana)$/i,
+      ''
+    )
+    .replace(/[\s,;-]+$/, '')
+    .trim();
+  if (cleaned.length >= 4) {
+    return `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}`;
+  }
+  return title;
 }
 
 function matchCategoryScore<T extends { id: string; name: string; keywords: string[] }>(
@@ -611,11 +675,13 @@ export function parseQuickCapture(
 ): ParsedCaptureItem[] {
   const chunks = splitQuickCaptureText(input);
 
+  const todayIso = todayISO(referenceDate);
+
   return chunks.map((rawText, idx) => {
     const amountInfo = extractAmount(rawText);
     const timeInfo = extractTime(rawText);
     const dateInfo = extractDate(rawText, referenceDate);
-    const urgency = detectUrgency(rawText);
+    const urgency = detectUrgency(rawText, dateInfo.date, todayIso, dateInfo.hasExplicitDate);
     const classification = classifyChunk(
       rawText,
       amountInfo.amount !== undefined,
@@ -633,6 +699,8 @@ export function parseQuickCapture(
     let title = cleanTitle(rawText, amountInfo.matchedText);
     if (classification.module === 'event') {
       title = stripDateTimeForEventTitle(title);
+    } else if (classification.module === 'task' || classification.module === 'bill') {
+      title = stripTrailingDatePhrase(title);
     }
 
     return {

@@ -75,6 +75,7 @@ interface ItemEditOverride {
   categoryId?: string;
   title?: string;
   amountText?: string;
+  date?: string;
 }
 
 interface SpeechRecognitionInstance {
@@ -147,6 +148,7 @@ export const QuickCaptureSheet: React.FC = () => {
         module: nextModule,
         categoryId: nextCategoryId,
         title: ov?.title !== undefined ? ov.title : item.title,
+        date: ov?.date !== undefined ? ov.date : item.date,
         amount:
           parsedAmount !== undefined && Number.isFinite(parsedAmount) && parsedAmount >= 0
             ? parsedAmount
@@ -335,11 +337,13 @@ export const QuickCaptureSheet: React.FC = () => {
                           <Icon className="w-3 h-3" />
                           {meta.label}
                         </span>
-                        {item.urgency === 'high' && (
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300">
-                            Hoy sí o sí
-                          </span>
-                        )}
+                        {(item.module === 'task' || item.module === 'bill' || item.module === 'event') &&
+                          item.date <= today &&
+                          (item.urgency === 'high' || item.module === 'bill' || item.module === 'event') && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300">
+                              Hoy sí o sí
+                            </span>
+                          )}
                       </div>
                       <p className="text-[10px] text-subtle mb-1">{item.reason}</p>
 
@@ -347,7 +351,13 @@ export const QuickCaptureSheet: React.FC = () => {
                         <>
                           <p className="text-sm font-semibold leading-snug">{item.title}</p>
                           <p className="text-xs text-subtle mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                            <span>{formatDateShortES(item.date, today)}</span>
+                            <span className="font-medium text-accent">
+                              {item.module === 'task' || item.module === 'bill' || item.module === 'event'
+                                ? item.date <= today
+                                  ? 'Sale hoy'
+                                  : `Saldrá el ${formatDateShortES(item.date, today)}`
+                                : formatDateShortES(item.date, today)}
+                            </span>
                             {item.time && <span>· {formatTime12h(item.time)}</span>}
                             {item.amount !== undefined && (
                               <span>· {formatMoney(item.amount, activeProfile.currency)}</span>
@@ -377,6 +387,24 @@ export const QuickCaptureSheet: React.FC = () => {
                               }}
                               aria-label="Editar título"
                               className="w-full min-h-[44px] px-3 rounded-xl border border-app bg-transparent text-base font-medium focus:outline-none focus:border-[var(--accent)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-muted mb-1">
+                              Fecha
+                            </label>
+                            <input
+                              type="date"
+                              value={item.date}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setOverrides((prev) => ({
+                                  ...prev,
+                                  [idx]: { ...prev[idx], date: val },
+                                }));
+                              }}
+                              aria-label="Editar fecha"
+                              className="w-full min-h-[44px] px-3 rounded-xl border border-app bg-transparent text-base tabular-nums focus:outline-none focus:border-[var(--accent)]"
                             />
                           </div>
                           {supportsAmount && (

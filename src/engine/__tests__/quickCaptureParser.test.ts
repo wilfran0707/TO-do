@@ -175,4 +175,59 @@ describe('quickCaptureParser', () => {
     expect(transferOut.module).toBe('expense');
     expect(transferOut.categoryId).toBe('otros_fin');
   });
+
+  it('parses bare day-of-month dates, fin de mes, and sets today/dated items to Hoy sí o sí', () => {
+    const [waterToday] = parseQuickCapture(
+      'pagar el agua hoy $68.000',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(waterToday.module).toBe('bill');
+    expect(waterToday.date).toBe('2026-12-25');
+    expect(waterToday.urgency).toBe('high');
+    expect(waterToday.amount).toBe(68_000);
+    expect(waterToday.title).toBe('Pagar el agua');
+
+    const [light28] = parseQuickCapture(
+      'pagar la luz el 28 $120.000',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(light28.module).toBe('bill');
+    expect(light28.date).toBe('2026-12-28');
+    expect(light28.urgency).toBe('high');
+    expect(light28.amount).toBe(120_000);
+    expect(light28.title).toBe('Pagar la luz');
+
+    const [rentEom] = parseQuickCapture(
+      'pagar arriendo fin de mes $900.000',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(rentEom.module).toBe('bill');
+    expect(rentEom.date).toBe('2026-12-31');
+
+    const [milkToday] = parseQuickCapture(
+      'comprar leche hoy',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(milkToday.module).toBe('task');
+    expect(milkToday.date).toBe('2026-12-25');
+    expect(milkToday.urgency).toBe('high');
+    expect(milkToday.title).toBe('Comprar leche');
+
+    const [canWait] = parseQuickCapture(
+      'ordenar closet puede esperar',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(canWait.module).toBe('task');
+    expect(canWait.urgency).toBe('normal');
+  });
 });
