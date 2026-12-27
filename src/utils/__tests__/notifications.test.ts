@@ -4,7 +4,13 @@ import {
   buildUpcomingScheduledAlerts,
   sanitizeNtfyTopic,
 } from '../notifications';
-import type { BillItem, CalendarEvent, NotificationPrefs, TaskItem } from '../../types/models';
+import type {
+  BillItem,
+  CalendarEvent,
+  DebtRecord,
+  NotificationPrefs,
+  TaskItem,
+} from '../../types/models';
 
 describe('notifications engine', () => {
   const prefs: NotificationPrefs = {
@@ -131,5 +137,47 @@ describe('notifications engine', () => {
 
   it('sanitizes ntfy topic names safely', () => {
     expect(sanitizeNtfyTopic(' flujo-ana@99! ')).toBe('flujo-ana99');
+  });
+
+  it('builds preventive reminders for debts (3 days before for i_owe, 1 day before, today, overdue)', () => {
+    const now = new Date(2026, 11, 25, 10, 0, 0);
+    const debts: DebtRecord[] = [
+      {
+        id: 'd-3d',
+        profileId: 'p1',
+        direction: 'i_owe',
+        personName: 'Banco',
+        initialAmount: 150_000,
+        sinceDate: '2026-12-01',
+        dueDate: '2026-12-28',
+        payments: [],
+        affectBalanceOnCreate: false,
+        needsConfirmation: false,
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-01',
+      },
+      {
+        id: 'd-tmr',
+        profileId: 'p1',
+        direction: 'owed_to_me',
+        personName: 'María',
+        initialAmount: 50_000,
+        sinceDate: '2026-12-20',
+        dueDate: '2026-12-26',
+        payments: [],
+        affectBalanceOnCreate: false,
+        needsConfirmation: false,
+        createdAt: '2026-12-20',
+        updatedAt: '2026-12-20',
+      },
+    ];
+
+    const due = buildDueReminderAlerts(prefs, [], [], [], now, 'COP', debts);
+    expect(due.some((a) => a.title.includes('En 3 días vence deuda con Banco'))).toBe(true);
+    expect(due.some((a) => a.title.includes('Mañana te paga María'))).toBe(true);
+
+    const sched = buildUpcomingScheduledAlerts(prefs, [], [], [], now, 'COP', debts);
+    expect(sched.some((a) => a.title.includes('Cobrar hoy a María'))).toBe(true);
+    expect(sched.some((a) => a.title.includes('Pagar hoy a Banco'))).toBe(true);
   });
 });

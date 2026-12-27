@@ -101,15 +101,26 @@ export const ReviewInboxModal: React.FC = () => {
                 {/* Spacious 1-tap reroute buttons */}
                 <div className="space-y-1.5">
                   <span className="text-[11px] font-semibold text-subtle block">Mover a:</span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['task', 'bill', 'expense', 'income', 'wishlist', 'event'] as CaptureTargetModule[]).map(
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        'task',
+                        'bill',
+                        'expense',
+                        'income',
+                        'owed_to_me',
+                        'i_owe',
+                        'wishlist',
+                        'event',
+                      ] as CaptureTargetModule[]
+                    ).map(
                       (mod) =>
                         mod !== item.module && (
                           <button
                             key={mod}
                             type="button"
                             onClick={() => void rerouteUnconfirmedItem(item, mod)}
-                            className="min-h-[38px] px-2 rounded-xl border border-app text-xs font-medium text-muted hover:border-[var(--accent)]"
+                            className="min-h-[38px] px-1.5 rounded-xl border border-app text-[11px] font-medium text-muted hover:border-[var(--accent)] truncate"
                           >
                             {MODULE_META[mod].short}
                           </button>

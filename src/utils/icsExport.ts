@@ -1,4 +1,4 @@
-import type { BillItem, CalendarEvent } from '../types/models';
+import type { BillItem, CalendarEvent, DebtRecord } from '../types/models';
 import { addDaysISO, pad2 } from './dates';
 
 function escapeIcsText(value: string): string {
@@ -94,6 +94,42 @@ export function buildBillReminderIcs(bill: BillItem, formattedAmount: string): s
     'BEGIN:VALARM',
     'ACTION:DISPLAY',
     `DESCRIPTION:${escapeIcsText(`Vence pronto: ${bill.title}`)}`,
+    'TRIGGER:-PT24H',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+  return lines.join('\r\n');
+}
+
+export function buildDebtReminderIcs(
+  debt: DebtRecord,
+  formattedRemaining: string,
+  dueDate: string
+): string {
+  const title =
+    debt.direction === 'owed_to_me'
+      ? `Cobrar a ${debt.personName} (${formattedRemaining})`
+      : `Pagar deuda a ${debt.personName} (${formattedRemaining})`;
+  const description = debt.reason
+    ? `${debt.reason} · Seguimiento en Flujo`
+    : 'Recordatorio de deuda registrado en Flujo';
+
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Flujo PWA//Deudas//ES',
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    `UID:debt-${debt.id}@flujo.local`,
+    `DTSTAMP:${stampNowUtc()}`,
+    `SUMMARY:${escapeIcsText(title)}`,
+    `DTSTART:${toIcsLocalDateTime(dueDate, '09:00')}`,
+    `DTEND:${toIcsLocalDateTime(dueDate, '09:30')}`,
+    `DESCRIPTION:${escapeIcsText(description)}`,
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:${escapeIcsText(title)}`,
     'TRIGGER:-PT24H',
     'END:VALARM',
     'END:VEVENT',

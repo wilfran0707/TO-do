@@ -9,11 +9,28 @@ export type AccentPalette =
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type StartScreen = 'inbox' | 'tasks' | 'finance' | 'calendar';
 export type MainTab = 'tasks' | 'finance' | 'calendar';
-export type FinanceSubTab = 'resumen' | 'balance' | 'pagos' | 'deseos' | 'metas';
+export type FinanceSubTab =
+  | 'resumen'
+  | 'balance'
+  | 'me_deben'
+  | 'yo_debo'
+  | 'pagos'
+  | 'deseos'
+  | 'metas';
 export type CurrencyCode = 'COP' | 'MXN' | 'USD' | 'EUR' | 'PEN';
 export type UrgencyLevel = 'normal' | 'high';
 export type PriorityLevel = 'low' | 'medium' | 'high';
-export type CaptureTargetModule = 'task' | 'bill' | 'expense' | 'income' | 'wishlist' | 'event';
+export type DebtDirection = 'owed_to_me' | 'i_owe';
+export type DebtStatus = 'pending' | 'partial' | 'overdue' | 'paid';
+export type CaptureTargetModule =
+  | 'task'
+  | 'bill'
+  | 'expense'
+  | 'income'
+  | 'owed_to_me'
+  | 'i_owe'
+  | 'wishlist'
+  | 'event';
 
 export interface CategoryDef {
   id: string;
@@ -29,6 +46,7 @@ export type ExpenseCategory = CategoryDef;
 export interface CalendarLayerPrefs {
   showBills: boolean;
   showTasks: boolean;
+  showDebts?: boolean;
 }
 
 export interface NotificationPrefs {
@@ -36,6 +54,7 @@ export interface NotificationPrefs {
   eventMinutesBefore: number;
   notifyBillsDue: boolean;
   notifyUrgentTasks: boolean;
+  notifyDebtsDue?: boolean;
   /** Optional private ntfy.sh topic for real closed-app push notifications without a custom server. */
   ntfyTopic?: string;
 }
@@ -90,6 +109,8 @@ export interface FinanceTransaction {
   linkedBillId?: string;
   linkedGoalId?: string;
   linkedWishlistId?: string;
+  linkedDebtId?: string;
+  linkedDebtPaymentId?: string;
   receiptId?: string;
   needsConfirmation: boolean;
   sourceText?: string;
@@ -181,6 +202,38 @@ export interface CalendarEvent {
   updatedAt: string;
 }
 
+export interface DebtPayment {
+  id: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  note?: string;
+  linkedTransactionId?: string;
+  installmentsCount?: number; // Para "Yo debo" con cuotas
+  createdAt: string;
+}
+
+export interface DebtRecord {
+  id: string;
+  profileId: string;
+  direction: DebtDirection;
+  personName: string;
+  whatsappPhone?: string;
+  initialAmount: number;
+  sinceDate: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD (fecha acordada)
+  cutoffDay?: number; // 1..31 (día de corte mensual opcional en "Yo debo")
+  reason?: string;
+  priority?: PriorityLevel; // Opcional en "Yo debo": 'high' | 'medium' | 'low'
+  totalInstallments?: number; // Cuotas opcionales en "Yo debo"
+  payments: DebtPayment[];
+  affectBalanceOnCreate: boolean;
+  initialTransactionId?: string;
+  needsConfirmation: boolean;
+  sourceText?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ParsedCaptureItem {
   id: string;
   rawText: string;
@@ -193,6 +246,12 @@ export interface ParsedCaptureItem {
   urgency: UrgencyLevel;
   confidence: 'alta' | 'media';
   reason: string;
+  debtMeta?: {
+    personName?: string;
+    sinceDate?: string; // YYYY-MM-DD
+    dueDate?: string; // YYYY-MM-DD
+    reason?: string;
+  };
 }
 
 export interface UnconfirmedItemRef {
@@ -222,6 +281,7 @@ export interface ProfileBackupData {
   wishlist: WishlistItem[];
   goals: SavingsGoal[];
   events: CalendarEvent[];
+  debts?: DebtRecord[];
 }
 
 export interface EncryptedBackupEnvelope {

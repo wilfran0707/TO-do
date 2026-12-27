@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CheckSquare,
+  HandCoins,
   Heart,
+  Landmark,
   Mic,
   MicOff,
   Pencil,
@@ -50,6 +52,18 @@ export const MODULE_META: Record<
     icon: TrendingUp,
     badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200',
   },
+  owed_to_me: {
+    label: 'Me deben',
+    short: 'Me deben',
+    icon: HandCoins,
+    badgeClass: 'bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-200',
+  },
+  i_owe: {
+    label: 'Yo debo',
+    short: 'Yo debo',
+    icon: Landmark,
+    badgeClass: 'bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-200',
+  },
   wishlist: {
     label: 'Deseo / Compra',
     short: 'Deseo',
@@ -65,9 +79,9 @@ export const MODULE_META: Record<
 };
 
 const QUICK_EXAMPLES = [
-  'mi mamá me acaba de pagar 100.000 y gasté 25 mil en almuerzo',
+  'María me debe 50.000 desde hoy por un pedido',
+  'Le debo 80.000 a Carlos desde hoy por el almuerzo',
   'comprar comida de las perritas, pagar el agua y reunión el jueves a las 4 pm',
-  'ya pagué el internet $95.000, urgente revisar informe y cita médica mañana a las 10 am',
 ];
 
 interface ItemEditOverride {
@@ -320,7 +334,10 @@ export const QuickCaptureSheet: React.FC = () => {
                 item.module === 'income' ||
                 item.module === 'expense' ||
                 item.module === 'bill' ||
+                item.module === 'owed_to_me' ||
+                item.module === 'i_owe' ||
                 item.module === 'wishlist';
+              const isDebtModule = item.module === 'owed_to_me' || item.module === 'i_owe';
 
               return (
                 <div
@@ -362,10 +379,13 @@ export const QuickCaptureSheet: React.FC = () => {
                             {item.amount !== undefined && (
                               <span>· {formatMoney(item.amount, activeProfile.currency)}</span>
                             )}
-                            {item.module !== 'event' && cat && (
+                            {item.module !== 'event' && !isDebtModule && cat && (
                               <span>
                                 · {cat.emoji} {cat.name}
                               </span>
+                            )}
+                            {isDebtModule && item.debtMeta?.personName && (
+                              <span>· 👤 {item.debtMeta.personName}</span>
                             )}
                           </p>
                         </>
@@ -448,8 +468,8 @@ export const QuickCaptureSheet: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Inline category selector for non-event modules */}
-                  {item.module !== 'event' && categoryList.length > 0 && (
+                  {/* Inline category selector for non-event/non-debt modules */}
+                  {item.module !== 'event' && !isDebtModule && categoryList.length > 0 && (
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-semibold text-subtle shrink-0">
                         Categoría:
@@ -475,33 +495,42 @@ export const QuickCaptureSheet: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Spacious 3-column mobile-friendly module selector */}
-                  <div className="grid grid-cols-3 gap-2 pt-0.5">
-                    {(['task', 'bill', 'expense', 'income', 'wishlist', 'event'] as CaptureTargetModule[]).map(
-                      (mod) => (
-                        <button
-                          key={mod}
-                          type="button"
-                          onClick={() =>
-                            setOverrides((prev) => ({
-                              ...prev,
-                              [idx]: {
-                                ...prev[idx],
-                                module: mod,
-                                categoryId: undefined,
-                              },
-                            }))
-                          }
-                          className={`min-h-[40px] px-2 rounded-xl text-xs font-medium text-center border transition ${
-                            item.module === mod
-                              ? 'bg-accent-soft border-[var(--accent)] font-semibold'
-                              : 'border-app text-muted'
-                          }`}
-                        >
-                          {MODULE_META[mod].short}
-                        </button>
-                      )
-                    )}
+                  {/* Spacious 4-column mobile-friendly module selector (2 rows of 4) */}
+                  <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                    {(
+                      [
+                        'task',
+                        'bill',
+                        'expense',
+                        'income',
+                        'owed_to_me',
+                        'i_owe',
+                        'wishlist',
+                        'event',
+                      ] as CaptureTargetModule[]
+                    ).map((mod) => (
+                      <button
+                        key={mod}
+                        type="button"
+                        onClick={() =>
+                          setOverrides((prev) => ({
+                            ...prev,
+                            [idx]: {
+                              ...prev[idx],
+                              module: mod,
+                              categoryId: undefined,
+                            },
+                          }))
+                        }
+                        className={`min-h-[40px] px-1 rounded-xl text-[11px] font-medium text-center border transition truncate ${
+                          item.module === mod
+                            ? 'bg-accent-soft border-[var(--accent)] font-semibold'
+                            : 'border-app text-muted'
+                        }`}
+                      >
+                        {MODULE_META[mod].short}
+                      </button>
+                    ))}
                   </div>
                 </div>
               );

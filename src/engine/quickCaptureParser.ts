@@ -151,6 +151,7 @@ function splitBySpanishConjunction(chunk: string): string[] {
     // Split when right side starts an action, has a time/date/amount cue, or left has >= 2 words
     const rightHasStrongCue =
       ACTION_STARTER_RE.test(right) ||
+      /\b(le\s+debo|les\s+debo|me\s+debe|nos\s+debe|le\s+preste)\b/i.test(rightNorm) ||
       /\$|\d{1,2}:\d{2}|\b(a las|pm|am|a\.m|p\.m|mañana|hoy|el\s+(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))\b/i.test(
         right
       );
@@ -478,6 +479,26 @@ export function pickDefaultCategoryForModule(
     return matchCategoryId(rawText, taskCategories, fallback);
   }
 
+  if (module === 'owed_to_me') {
+    return (
+      expenseCategories.find(
+        (c) => c.id === 'ingresos' || stripAccents(c.name).includes('ingreso')
+      )?.id ??
+      expenseCategories[0]?.id ??
+      'ingresos'
+    );
+  }
+
+  if (module === 'i_owe') {
+    return (
+      expenseCategories.find(
+        (c) => c.id === 'deudas' || stripAccents(c.name).includes('deuda')
+      )?.id ??
+      expenseCategories[0]?.id ??
+      'deudas'
+    );
+  }
+
   if (module === 'income') {
     const incomeCat = expenseCategories.find(
       (c) => c.id === 'ingresos' || stripAccents(c.name).includes('ingreso')
@@ -589,7 +610,7 @@ function classifyChunk(
     );
 
   const incomingVerbPhrase =
-    /\b(?:me|nos)\s+(?:(?:ya|hoy|ayer|anteayer|por\s+fin|recien|al\s+fin|siempre|tambien|tampoco|lo|la|los|las)\s+)*(?:(?:acaba|acaban|acabo|acabaron|habia|habian|ha|han|termino|terminaron|volvio|volvieron|fue|fueron)\s+(?:de|a)\s+)?(?:pagar|pago|pagaron|pagado|transferir|transfirio|transfirieron|transferido|consignar|consigno|consignaron|consignado|devolver|devolvio|devolvieron|devuelto|dar|dio|dieron|depositar|deposito|depositaron|depositado|girar|giro|giraron|abonar|abono|abonaron|pasar|paso|pasaron|mandar|mando|mandaron|enviar|envio|enviaron|llegar|llego|llegaron|entrar|entro|entraron|regalar|regalo|regalaron|prestar|presto|prestaron|saldar|saldo|saldaron|reembolsar|reembolso|reembolsaron)\b/.test(
+    /\b(?:me|nos)\s+(?:(?:ya|hoy|ayer|anteayer|por\s+fin|recien|al\s+fin|siempre|tambien|tampoco|lo|la|los|las)\s+)*(?:(?:acaba|acaban|acabo|acabaron|habia|habian|ha|han|termino|terminaron|volvio|volvieron|fue|fueron)\s+(?:de|a)\s+)?(?:pagar|pago|pagaron|pagado|transferir|transfirio|transfirieron|transferido|consignar|consigno|consignaron|consignado|devolver|devolvio|devolvieron|devuelto|dar|dio|dieron|depositar|deposito|depositaron|depositado|girar|giro|giraron|abonar|abono|abonaron|pasar|paso|pasaron|mandar|mando|mandaron|enviar|envio|enviaron|llegar|llego|llegaron|entrar|entro|entraron|regalar|regalo|regalaron|saldar|saldo|saldaron|reembolsar|reembolso|reembolsaron)\b/.test(
       norm
     );
 
@@ -598,6 +619,38 @@ function classifyChunk(
       module: 'income',
       confidence: 'alta',
       reason: 'Detecté dinero que recibiste',
+    };
+  }
+
+  // 1b. "Me deben" (owed to me)
+  if (
+    /\b(?:me|nos)\s+(?:debe|deben|quedo\s+debiendo|quedaron\s+debiendo)\b/.test(norm) ||
+    /\b(?:le|les)\s+preste\b/.test(norm) ||
+    /\bpreste\s+(?:\$?\d|plata|dinero)\b/.test(norm)
+  ) {
+    return {
+      module: 'owed_to_me',
+      confidence: 'alta',
+      reason: 'Detecté dinero que te deben',
+    };
+  }
+
+  // 1c. "Yo debo" (money I owe to someone, store, bank, or installment)
+  const hasHouseholdServiceWord =
+    /\b(agua|luz|energia|gas|internet|wifi|arriendo|alquiler|recibo|factura|acueducto|administracion)\b/.test(
+      norm
+    );
+  if (
+    /\b(?:le|les)\s+debo\b/.test(norm) ||
+    /\bdebo\s+(?:a\s+|al\s+|\$|\d)/.test(norm) ||
+    /\b(?:me|nos)\s+(?:fiaron|fio|presto|prestaron)\b/.test(norm) ||
+    /\bdeuda\s+(?:con|a)\b/.test(norm) ||
+    (/\bcuotas?\b/.test(norm) && !hasHouseholdServiceWord)
+  ) {
+    return {
+      module: 'i_owe',
+      confidence: 'alta',
+      reason: 'Detecté deuda o cuota por pagar',
     };
   }
 
@@ -633,7 +686,7 @@ function classifyChunk(
     /\b(pague|gaste|compre|transferi|consigne|deposite|envie|mande|pase|facture|almorce|cene|desayune|tanquee)\b/.test(
       norm
     ) ||
-    /\ble\s+(?:pague|di|pase|mande|envie|transferi|consigne|preste|abone)\b/.test(norm);
+    /\ble\s+(?:pague|di|pase|mande|envie|transferi|consigne|abone)\b/.test(norm);
 
   if (pastSpendVerb) {
     return {
@@ -667,6 +720,144 @@ function classifyChunk(
   };
 }
 
+function capitalizeFirst(str: string): string {
+  const s = str.trim();
+  if (!s) return s;
+  return `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+}
+
+function cleanDebtPersonName(raw: string): string {
+  return capitalizeFirst(
+    raw
+      .replace(/^(?:el|la|los|las|un|una|mi|mis|don|doña|dona)\s+/i, (m) =>
+        /^(?:don|doña|dona)\s+/i.test(m) ? m : ''
+      )
+      .replace(/[\s,;:.-]+$/g, '')
+      .replace(/^[\s,;:.-]+/g, '')
+      .trim()
+  );
+}
+
+function extractDebtMeta(
+  rawText: string,
+  module: 'owed_to_me' | 'i_owe',
+  amountMatchedText: string | undefined,
+  referenceDate: Date
+): {
+  personName: string;
+  sinceDate: string;
+  dueDate?: string;
+  reason?: string;
+  title: string;
+} {
+  const today = todayISO(referenceDate);
+  let working = rawText.trim();
+  if (amountMatchedText) {
+    working = working.replace(amountMatchedText, ' ').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  // 1. Separate "desde <fecha>" (sinceDate) from any remaining date phrase (dueDate)
+  let sinceDate = today;
+  let dueDate: string | undefined;
+  const desdeRe =
+    /\bdesde\s+(anteayer|ayer|hoy|ma[ñn]ana|pasado\s+ma[ñn]ana|(?:el\s+)?(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)|(?:el\s+)?\d{1,2}\s+de\s+[a-záéíóú]+|\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?|(?:el\s+(?:d[ií]a\s+)?)?\d{1,2})\b/i;
+  const desdeMatch = working.match(desdeRe);
+  if (desdeMatch) {
+    const parsedSince = extractDate(desdeMatch[1], referenceDate);
+    if (parsedSince.hasExplicitDate) {
+      sinceDate = parsedSince.date;
+    }
+    working = working.replace(desdeMatch[0], ' ').replace(/\s{2,}/g, ' ').trim();
+  } else if (/\b(ayer|anteayer)\b/i.test(working)) {
+    const pastMatch = working.match(/\b(anteayer|ayer)\b/i);
+    if (pastMatch) {
+      const parsedSince = extractDate(pastMatch[1], referenceDate);
+      if (parsedSince.hasExplicitDate) sinceDate = parsedSince.date;
+      working = working.replace(pastMatch[0], ' ').replace(/\s{2,}/g, ' ').trim();
+    }
+  }
+
+  const remainingDate = extractDate(working, referenceDate);
+  if (remainingDate.hasExplicitDate) {
+    dueDate = remainingDate.date;
+    if (remainingDate.matchedText) {
+      const normRem = stripAccents(working);
+      const pos = normRem.indexOf(stripAccents(remainingDate.matchedText));
+      if (pos >= 0) {
+        working = `${working.slice(0, pos)} ${working.slice(pos + remainingDate.matchedText.length)}`
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+      }
+    }
+  }
+
+  // 2. Extract reason after "por ..."
+  let reason: string | undefined;
+  const porMatch = working.match(/\bpor\s+(.+)$/i);
+  if (porMatch) {
+    const rawReason = porMatch[1]
+      .replace(/\b(?:para\s+el|el\s+d[ií]a|desde)\b.*$/i, '')
+      .replace(/[\s,;:.-]+$/g, '')
+      .trim();
+    if (rawReason.length >= 2) {
+      reason = capitalizeFirst(rawReason);
+    }
+    working = working.slice(0, porMatch.index).trim();
+  }
+
+  // 3. Extract person/entity name
+  let personName = '';
+  if (module === 'owed_to_me') {
+    const beforeMeDebe = working.match(/^(.+?)\s+(?:me|nos)\s+(?:debe|deben|qued[oó]\s+debiendo|quedaron\s+debiendo)\b/i);
+    if (beforeMeDebe) {
+      personName = cleanDebtPersonName(beforeMeDebe[1]);
+    }
+    if (!personName) {
+      const afterMeDebe = working.match(/\b(?:me|nos)\s+(?:debe|deben)\s+([^,.;]+?)(?:\s+(?:para|el|desde|por)\b|$)/i);
+      if (afterMeDebe) personName = cleanDebtPersonName(afterMeDebe[1]);
+    }
+    if (!personName) {
+      const afterPreste = working.match(/\b(?:le|les)?\s*prest[eé]\s+(?:.*\s+)?a\s+([^,.;]+?)(?:\s+(?:para|el|desde|por)\b|$)/i);
+      if (afterPreste) personName = cleanDebtPersonName(afterPreste[1]);
+    }
+    if (!personName) {
+      personName = 'Persona';
+    }
+  } else {
+    const afterA = working.match(
+      /\b(?:a|al|con)\s+([a-záéíóúüñA-ZÁÉÍÓÚÜÑ0-9]+(?:\s+[a-záéíóúüñA-ZÁÉÍÓÚÜÑ0-9]+){0,2})/i
+    );
+    const afterCuotaDe = working.match(
+      /\bcuotas?\s+(?:de\s+la|del|de)\s+([a-záéíóúüñA-ZÁÉÍÓÚÜÑ0-9]+(?:\s+[a-záéíóúüñA-ZÁÉÍÓÚÜÑ0-9]+){0,2})/i
+    );
+    const afterEn = working.match(
+      /\b(?:me|nos)\s+fi(?:aron|[oó])\s+(?:.*\s+)?en\s+(?:la|el|los|las)?\s*([a-záéíóúüñA-ZÁÉÍÓÚÜÑ0-9]+(?:\s+[a-záéíóúüñA-ZÁÉÍÓÚÜÑ0-9]+){0,2})/i
+    );
+    const stopTailRe = /\s+(?:desde|por|para|hoy|ma[ñn]ana|ayer|el|la|en)\b.*$/i;
+
+    const rawCandidate = afterA?.[1] ?? afterCuotaDe?.[1] ?? afterEn?.[1] ?? '';
+    const trimmedCandidate = rawCandidate.replace(stopTailRe, '').trim();
+    if (trimmedCandidate) {
+      personName = cleanDebtPersonName(trimmedCandidate);
+    } else if (/\bcuotas?\b/i.test(rawText)) {
+      personName = 'Cuota';
+    } else {
+      personName = 'Deuda';
+    }
+
+    if (!reason && /\bcuotas?\b/i.test(rawText)) {
+      reason = 'Cuota';
+    }
+  }
+
+  const title =
+    reason && stripAccents(reason) !== stripAccents(personName)
+      ? `${personName} · ${reason}`
+      : personName;
+
+  return { personName, sinceDate, dueDate, reason, title };
+}
+
 export function parseQuickCapture(
   input: string,
   taskCategories: TaskCategory[],
@@ -695,6 +886,34 @@ export function parseQuickCapture(
       taskCategories,
       expenseCategories
     );
+
+    if (classification.module === 'owed_to_me' || classification.module === 'i_owe') {
+      const debtMeta = extractDebtMeta(
+        rawText,
+        classification.module,
+        amountInfo.matchedText,
+        referenceDate
+      );
+      return {
+        id: makeId(idx),
+        rawText,
+        title: debtMeta.title,
+        module: classification.module,
+        categoryId,
+        amount: amountInfo.amount,
+        date: debtMeta.dueDate ?? debtMeta.sinceDate ?? dateInfo.date,
+        time: timeInfo.time,
+        urgency: debtMeta.dueDate && debtMeta.dueDate <= todayIso ? 'high' : urgency,
+        confidence: classification.confidence,
+        reason: classification.reason,
+        debtMeta: {
+          personName: debtMeta.personName,
+          sinceDate: debtMeta.sinceDate,
+          dueDate: debtMeta.dueDate,
+          reason: debtMeta.reason,
+        },
+      };
+    }
 
     let title = cleanTitle(rawText, amountInfo.matchedText);
     if (classification.module === 'event') {

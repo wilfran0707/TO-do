@@ -2,18 +2,21 @@ import type {
   BillItem,
   CalendarEvent,
   CurrencyCode,
+  DebtRecord,
   NotificationPrefs,
   Profile,
   TaskItem,
 } from '../types/models';
 import { addDaysISO, formatTime12h, parseLocalISO, todayISO } from './dates';
 import { formatMoney } from './currency';
+import { computeDebtMetrics } from '../engine/debtsEngine';
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   enabled: false,
   eventMinutesBefore: 30,
   notifyBillsDue: true,
   notifyUrgentTasks: true,
+  notifyDebtsDue: true,
   ntfyTopic: '',
 };
 
@@ -150,7 +153,8 @@ export function buildDueReminderAlerts(
   bills: BillItem[],
   tasks: TaskItem[],
   now: Date,
-  currency: CurrencyCode
+  currency: CurrencyCode,
+  debts: DebtRecord[] = []
 ): ReminderAlert[] {
   if (!prefs.enabled) return [];
   const today = todayISO(now);
@@ -217,6 +221,54 @@ export function buildDueReminderAlerts(
     }
   }
 
+  if (prefs.notifyDebtsDue !== false) {
+    const inThreeDays = addDaysISO(today, 3);
+    for (const debt of debts) {
+      const metrics = computeDebtMetrics(debt, today);
+      if (metrics.status === 'paid' || !metrics.effectiveDueDate) continue;
+      const due = metrics.effectiveDueDate;
+      const formatted = formatMoney(metrics.remainingAmount, currency);
+      if (due < today) {
+        alerts.push({
+          id: `debt-overdue-${debt.id}-${today}`,
+          title:
+            debt.direction === 'owed_to_me'
+              ? `Cobro vencido: ${debt.personName}`
+              : `Deuda vencida: ${debt.personName}`,
+          body: `Saldo pendiente: ${formatted}`,
+          triggerAt: localDateTimeEpoch(today, '09:00'),
+        });
+      } else if (due === today) {
+        alerts.push({
+          id: `debt-today-${debt.id}-${today}`,
+          title:
+            debt.direction === 'owed_to_me'
+              ? `Cobrar hoy a ${debt.personName}`
+              : `Pagar hoy a ${debt.personName}`,
+          body: `Saldo pendiente: ${formatted}`,
+          triggerAt: localDateTimeEpoch(today, '09:00'),
+        });
+      } else if (due === tomorrow) {
+        alerts.push({
+          id: `debt-tmr-${debt.id}-${today}`,
+          title:
+            debt.direction === 'owed_to_me'
+              ? `Mañana te paga ${debt.personName}`
+              : `Mañana vence deuda con ${debt.personName}`,
+          body: `Saldo pendiente: ${formatted}`,
+          triggerAt: localDateTimeEpoch(today, '09:00'),
+        });
+      } else if (debt.direction === 'i_owe' && due === inThreeDays) {
+        alerts.push({
+          id: `debt-3d-${debt.id}-${today}`,
+          title: `En 3 días vence deuda con ${debt.personName}`,
+          body: `Saldo pendiente: ${formatted}`,
+          triggerAt: localDateTimeEpoch(today, '09:00'),
+        });
+      }
+    }
+  }
+
   return alerts;
 }
 
@@ -230,7 +282,8 @@ export function buildUpcomingScheduledAlerts(
   bills: BillItem[],
   tasks: TaskItem[],
   now: Date,
-  currency: CurrencyCode
+  currency: CurrencyCode,
+  debts: DebtRecord[] = []
 ): ReminderAlert[] {
   if (!prefs.enabled) return [];
   const nowMs = now.getTime();
@@ -290,6 +343,56 @@ export function buildUpcomingScheduledAlerts(
           body: 'Marcada como Hoy sí o sí en Flujo',
           triggerAt: taskMs,
         });
+      }
+    }
+  }
+
+  if (prefs.notifyDebtsDue !== false) {
+    const today = todayISO(now);
+    for (const debt of debts) {
+      const metrics = computeDebtMetrics(debt, today);
+      if (metrics.status === 'paid' || !metrics.effectiveDueDate) continue;
+      const due = metrics.effectiveDueDate;
+      const formatted = formatMoney(metrics.remainingAmount, currency);
+
+      const dueMorningMs = localDateTimeEpoch(due, '09:00');
+      if (dueMorningMs > nowMs && dueMorningMs <= horizonMs) {
+        alerts.push({
+          id: `sched-debt-${debt.id}-${due}`,
+          title:
+            debt.direction === 'owed_to_me'
+              ? `Cobrar hoy a ${debt.personName}`
+              : `Pagar hoy a ${debt.personName}`,
+          body: `Saldo pendiente: ${formatted}`,
+          triggerAt: dueMorningMs,
+        });
+      }
+
+      const prevDay = addDaysISO(due, -1);
+      const prevMorningMs = localDateTimeEpoch(prevDay, '09:00');
+      if (prevMorningMs > nowMs && prevMorningMs <= horizonMs) {
+        alerts.push({
+          id: `sched-debt-prev-${debt.id}-${prevDay}`,
+          title:
+            debt.direction === 'owed_to_me'
+              ? `Mañana te paga ${debt.personName}`
+              : `Mañana vence deuda con ${debt.personName}`,
+          body: `Saldo pendiente: ${formatted}`,
+          triggerAt: prevMorningMs,
+        });
+      }
+
+      if (debt.direction === 'i_owe') {
+        const threeDaysBefore = addDaysISO(due, -3);
+        const threeDaysMs = localDateTimeEpoch(threeDaysBefore, '09:00');
+        if (threeDaysMs > nowMs && threeDaysMs <= horizonMs) {
+          alerts.push({
+            id: `sched-debt-3d-${debt.id}-${threeDaysBefore}`,
+            title: `En 3 días vence deuda con ${debt.personName}`,
+            body: `Saldo pendiente: ${formatted}`,
+            triggerAt: threeDaysMs,
+          });
+        }
       }
     }
   }

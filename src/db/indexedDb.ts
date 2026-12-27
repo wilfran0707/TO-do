@@ -1,6 +1,7 @@
 import type {
   BillItem,
   CalendarEvent,
+  DebtRecord,
   EncryptedBackupEnvelope,
   FinanceTransaction,
   Profile,
@@ -16,7 +17,7 @@ import { decryptBackup, encryptBackup } from '../utils/crypto';
 import { blobToDataUrl, dataUrlToBlob } from '../utils/imageCompression';
 
 const DB_NAME = 'flujo_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export type EntityStoreName =
   | 'tasks'
@@ -25,7 +26,8 @@ export type EntityStoreName =
   | 'receipts'
   | 'wishlist'
   | 'goals'
-  | 'events';
+  | 'events'
+  | 'debts';
 
 type AllStoreName = 'profiles' | 'meta' | EntityStoreName;
 
@@ -37,6 +39,7 @@ const ENTITY_STORES: EntityStoreName[] = [
   'wishlist',
   'goals',
   'events',
+  'debts',
 ];
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -174,10 +177,11 @@ export interface ProfileDataBundle {
   wishlist: WishlistItem[];
   goals: SavingsGoal[];
   events: CalendarEvent[];
+  debts: DebtRecord[];
 }
 
 export async function loadProfileBundle(profileId: string): Promise<ProfileDataBundle> {
-  const [tasks, transactions, bills, receiptsFull, wishlist, goals, events] =
+  const [tasks, transactions, bills, receiptsFull, wishlist, goals, events, debts] =
     await Promise.all([
       getAllByProfile<TaskItem>('tasks', profileId),
       getAllByProfile<FinanceTransaction>('transactions', profileId),
@@ -186,6 +190,7 @@ export async function loadProfileBundle(profileId: string): Promise<ProfileDataB
       getAllByProfile<WishlistItem>('wishlist', profileId),
       getAllByProfile<SavingsGoal>('goals', profileId),
       getAllByProfile<CalendarEvent>('events', profileId),
+      getAllByProfile<DebtRecord>('debts', profileId),
     ]);
 
   const receiptsMeta: ReceiptMetadata[] = receiptsFull.map(({ blob: _blob, ...meta }) => meta);
@@ -198,6 +203,7 @@ export async function loadProfileBundle(profileId: string): Promise<ProfileDataB
     wishlist,
     goals,
     events,
+    debts,
   };
 }
 
@@ -255,7 +261,7 @@ export async function exportProfileBackup(
   profile: Profile,
   passphrase?: string
 ): Promise<{ filename: string; content: string; encrypted: boolean }> {
-  const [tasks, transactions, bills, receiptsFull, wishlist, goals, events] =
+  const [tasks, transactions, bills, receiptsFull, wishlist, goals, events, debts] =
     await Promise.all([
       getAllByProfile<TaskItem>('tasks', profile.id),
       getAllByProfile<FinanceTransaction>('transactions', profile.id),
@@ -264,6 +270,7 @@ export async function exportProfileBackup(
       getAllByProfile<WishlistItem>('wishlist', profile.id),
       getAllByProfile<SavingsGoal>('goals', profile.id),
       getAllByProfile<CalendarEvent>('events', profile.id),
+      getAllByProfile<DebtRecord>('debts', profile.id),
     ]);
 
   const serializedReceipts: SerializedReceiptBackup[] = [];
@@ -284,6 +291,7 @@ export async function exportProfileBackup(
     wishlist,
     goals,
     events,
+    debts,
   };
 
   const json = JSON.stringify(payload);
@@ -372,6 +380,7 @@ export async function importProfileBackup(
     putManyRecords('wishlist', reid(backup.wishlist)),
     putManyRecords('goals', reid(backup.goals)),
     putManyRecords('events', reid(backup.events)),
+    putManyRecords('debts', reid(backup.debts ?? [])),
   ]);
 
   return targetProfile;

@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  HandCoins,
+  Landmark,
   MapPin,
   Plus,
   Receipt,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { useApp } from '../state/AppContext';
+import { computeDebtMetrics } from '../engine/debtsEngine';
 import {
   WEEKDAYS_SHORT_ES,
   formatDateFullES,
@@ -23,7 +26,12 @@ import {
   todayISO,
 } from '../utils/dates';
 import { formatMoney } from '../utils/currency';
-import { buildBillReminderIcs, buildEventIcs, downloadIcsFile } from '../utils/icsExport';
+import {
+  buildBillReminderIcs,
+  buildDebtReminderIcs,
+  buildEventIcs,
+  downloadIcsFile,
+} from '../utils/icsExport';
 
 export const CalendarView: React.FC = () => {
   const {
@@ -31,9 +39,11 @@ export const CalendarView: React.FC = () => {
     events,
     bills,
     tasks,
+    debts,
     addEvent,
     deleteEvent,
     toggleCalendarLayer,
+    openFinanceSubTab,
   } = useApp();
 
   const today = todayISO();
@@ -52,12 +62,25 @@ export const CalendarView: React.FC = () => {
 
   const showBills = activeProfile?.calendarLayers.showBills ?? false;
   const showTasks = activeProfile?.calendarLayers.showTasks ?? false;
+  const showDebts = activeProfile?.calendarLayers.showDebts ?? true;
+
+  const datedDebts = useMemo(
+    () =>
+      debts
+        .map((debt) => ({ debt, metrics: computeDebtMetrics(debt, today) }))
+        .filter(({ metrics }) => metrics.status !== 'paid' && Boolean(metrics.effectiveDueDate)),
+    [debts, today]
+  );
 
   // Index dots by ISO date
   const dotsByDate = useMemo(() => {
-    const map = new Map<string, { hasEvent: boolean; hasBill: boolean; hasTask: boolean }>();
+    const map = new Map<
+      string,
+      { hasEvent: boolean; hasBill: boolean; hasTask: boolean; hasDebt: boolean }
+    >();
     const touch = (iso: string) => {
-      if (!map.has(iso)) map.set(iso, { hasEvent: false, hasBill: false, hasTask: false });
+      if (!map.has(iso))
+        map.set(iso, { hasEvent: false, hasBill: false, hasTask: false, hasDebt: false });
       return map.get(iso)!;
     };
     for (const ev of events) touch(ev.date).hasEvent = true;
@@ -71,8 +94,13 @@ export const CalendarView: React.FC = () => {
         if (!t.completed && !t.discarded) touch(t.scheduledDate).hasTask = true;
       }
     }
+    if (showDebts) {
+      for (const { metrics } of datedDebts) {
+        if (metrics.effectiveDueDate) touch(metrics.effectiveDueDate).hasDebt = true;
+      }
+    }
     return map;
-  }, [bills, events, showBills, showTasks, tasks]);
+  }, [bills, datedDebts, events, showBills, showDebts, showTasks, tasks]);
 
   const selectedEvents = useMemo(
     () =>
@@ -93,6 +121,14 @@ export const CalendarView: React.FC = () => {
         ? tasks.filter((t) => !t.discarded && t.scheduledDate === selectedDate)
         : [],
     [selectedDate, showTasks, tasks]
+  );
+
+  const selectedDebts = useMemo(
+    () =>
+      showDebts
+        ? datedDebts.filter(({ metrics }) => metrics.effectiveDueDate === selectedDate)
+        : [],
+    [datedDebts, selectedDate, showDebts]
   );
 
   if (!activeProfile) return null;
@@ -176,7 +212,7 @@ export const CalendarView: React.FC = () => {
           }`}
         >
           <span className="w-2 h-2 rounded-full bg-amber-500" />
-          Vencimientos de recibos
+          Recibos
         </button>
         <button
           type="button"
@@ -190,7 +226,21 @@ export const CalendarView: React.FC = () => {
           }`}
         >
           <span className="w-2 h-2 rounded-full bg-emerald-500" />
-          Tareas con fecha
+          Tareas
+        </button>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showDebts}
+          onClick={() => void toggleCalendarLayer('showDebts')}
+          className={`min-h-[36px] px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition ${
+            showDebts
+              ? 'bg-rose-100 border-rose-300 text-rose-800 dark:bg-rose-500/20 dark:border-rose-400/40 dark:text-rose-200'
+              : 'border-app bg-[var(--card)] text-muted'
+          }`}
+        >
+          <span className="w-2 h-2 rounded-full bg-rose-500" />
+          Deudas
         </button>
       </div>
 
@@ -249,6 +299,13 @@ export const CalendarView: React.FC = () => {
                       }`}
                     />
                   )}
+                  {dots?.hasDebt && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isSelected ? 'bg-rose-200' : 'bg-rose-500'
+                      }`}
+                    />
+                  )}
                 </span>
               </button>
             );
@@ -271,7 +328,8 @@ export const CalendarView: React.FC = () => {
 
         {selectedEvents.length === 0 &&
         selectedBills.length === 0 &&
-        selectedTasks.length === 0 ? (
+        selectedTasks.length === 0 &&
+        selectedDebts.length === 0 ? (
           <div className="app-card rounded-2xl p-5 text-center text-xs text-subtle">
             Sin compromisos para este día.
           </div>
@@ -390,6 +448,64 @@ export const CalendarView: React.FC = () => {
                 </div>
               </div>
             ))}
+
+            {selectedDebts.map(({ debt, metrics }) => {
+              const isOwedToMe = debt.direction === 'owed_to_me';
+              const formatted = formatMoney(metrics.remainingAmount, activeProfile.currency);
+              return (
+                <div
+                  key={`layer-debt-${debt.id}`}
+                  data-testid="calendar-debt-layer-item"
+                  className={`app-card rounded-2xl p-3 flex items-center justify-between gap-2 ${
+                    isOwedToMe
+                      ? 'border-teal-300/70 dark:border-teal-400/40'
+                      : 'border-rose-300/70 dark:border-rose-400/40'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => openFinanceSubTab(isOwedToMe ? 'me_deben' : 'yo_debo')}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                  >
+                    <span
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                        isOwedToMe
+                          ? 'bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-200'
+                          : 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
+                      }`}
+                    >
+                      {isOwedToMe ? (
+                        <HandCoins className="w-4 h-4" />
+                      ) : (
+                        <Landmark className="w-4 h-4" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold truncate">
+                        {isOwedToMe ? `Cobrar a ${debt.personName}` : `Pagar a ${debt.personName}`}
+                      </p>
+                      <p className="text-[11px] text-subtle tabular-nums truncate">
+                        {isOwedToMe ? 'Me deben' : 'Yo debo'} · {formatted}
+                        {debt.reason ? ` · ${debt.reason}` : ''}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadIcsFile(
+                        `deuda-${debt.personName.toLowerCase().replace(/\s+/g, '-')}`,
+                        buildDebtReminderIcs(debt, formatted, metrics.effectiveDueDate!)
+                      )
+                    }
+                    aria-label={`Exportar recordatorio de deuda ${debt.personName}`}
+                    className="text-[11px] font-medium text-rose-700 dark:text-rose-300 shrink-0 px-2 py-1"
+                  >
+                    .ics
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>

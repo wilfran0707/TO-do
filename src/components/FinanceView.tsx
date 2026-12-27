@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import { computeFinanceBalance, computeMonthlyFinanceSummary } from '../engine/financeCalc';
+import { summarizeDebtsByDirection } from '../engine/debtsEngine';
 import { formatMoney } from '../utils/currency';
 import {
   formatDateShortES,
@@ -35,9 +36,9 @@ import { formatBytes } from '../utils/imageCompression';
 import { buildBillReminderIcs, downloadIcsFile } from '../utils/icsExport';
 import { parseDecimalInput, sanitizeDecimalInput } from '../utils/numericInput';
 import { BottomSheet } from './BottomSheet';
+import { DebtsPanel } from './DebtsPanel';
 import type {
   BillItem,
-  FinanceSubTab,
   FinanceTransaction,
   PriorityLevel,
   ReceiptMetadata,
@@ -50,8 +51,11 @@ const GOAL_EMOJIS = ['🛡️', '✈️', '💻', '🏡', '🎓', '🐾', '🚗'
 export const FinanceView: React.FC = () => {
   const {
     activeProfile,
+    financeSubTab: subTab,
+    setFinanceSubTab: setSubTab,
     transactions,
     bills,
+    debts,
     receiptsMeta,
     wishlist,
     goals,
@@ -75,7 +79,6 @@ export const FinanceView: React.FC = () => {
 
   const today = todayISO();
   const [monthKey, setMonthKey] = useState(monthKeyFromISO(today));
-  const [subTab, setSubTab] = useState<FinanceSubTab>('resumen');
   const [balanceScope, setBalanceScope] = useState<'month' | 'all'>('month');
   const [showVault, setShowVault] = useState(false);
 
@@ -115,6 +118,16 @@ export const FinanceView: React.FC = () => {
   const summary = useMemo(
     () => computeMonthlyFinanceSummary(monthKey, transactions, bills, goals),
     [bills, goals, monthKey, transactions]
+  );
+
+  const owedToMeSummary = useMemo(
+    () => summarizeDebtsByDirection(debts, 'owed_to_me', today),
+    [debts, today]
+  );
+
+  const iOweSummary = useMemo(
+    () => summarizeDebtsByDirection(debts, 'i_owe', today),
+    [debts, today]
   );
 
   const balanceReport = useMemo(
@@ -244,7 +257,10 @@ export const FinanceView: React.FC = () => {
     const amount = parseDecimalInput(fAmount);
     if (!fTitle.trim() || !Number.isFinite(amount) || amount <= 0) return;
     const isLinked = Boolean(
-      editingTx.linkedBillId || editingTx.linkedGoalId || editingTx.linkedWishlistId
+      editingTx.linkedBillId ||
+        editingTx.linkedGoalId ||
+        editingTx.linkedWishlistId ||
+        editingTx.linkedDebtId
     );
     await updateTransaction(editingTx.id, {
       title: fTitle,
@@ -389,16 +405,18 @@ export const FinanceView: React.FC = () => {
         </div>
       </div>
 
-      {/* 5 Sub-tabs */}
-      <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
+      {/* 7 Scrollable Sub-tabs */}
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
         {(
           [
             { id: 'resumen', label: 'Resumen' },
             { id: 'balance', label: 'Balance' },
+            { id: 'me_deben', label: 'Me deben', count: owedToMeSummary.activeCount },
+            { id: 'yo_debo', label: 'Yo debo', count: iOweSummary.activeCount },
             { id: 'pagos', label: 'Pagos' },
             { id: 'deseos', label: 'Deseos' },
             { id: 'metas', label: 'Metas' },
-          ] as const
+          ] as Array<{ id: typeof subTab; label: string; count?: number }>
         ).map((tab) => (
           <button
             key={tab.id}
@@ -407,13 +425,18 @@ export const FinanceView: React.FC = () => {
               setSubTab(tab.id);
               setShowVault(false);
             }}
-            className={`min-h-[36px] px-1 rounded-xl text-[11px] font-semibold transition truncate ${
+            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
               subTab === tab.id
                 ? 'bg-[var(--card)] shadow-sm text-accent'
                 : 'text-muted'
             }`}
           >
             {tab.label}
+            {tab.count !== undefined && tab.count > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft tabular-nums leading-none">
+                {tab.count}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -518,6 +541,44 @@ export const FinanceView: React.FC = () => {
               <ArrowRight className="w-3.5 h-3.5" />
             </span>
           </button>
+
+          {/* Quick-access tiles: Me deben & Yo debo */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSubTab('me_deben')}
+              className="app-card rounded-2xl px-3.5 py-3 text-left hover:border-emerald-400 transition space-y-1 min-w-0"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Me deben
+                </span>
+                <span className="text-[10px] text-subtle tabular-nums">
+                  {owedToMeSummary.activeCount}
+                </span>
+              </div>
+              <p className="text-sm font-bold tabular-nums truncate">
+                {formatMoney(owedToMeSummary.totalActiveAmount, cur)}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('yo_debo')}
+              className="app-card rounded-2xl px-3.5 py-3 text-left hover:border-rose-400 transition space-y-1 min-w-0"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                  Yo debo
+                </span>
+                <span className="text-[10px] text-subtle tabular-nums">
+                  {iOweSummary.activeCount}
+                </span>
+              </div>
+              <p className="text-sm font-bold tabular-nums truncate">
+                {formatMoney(iOweSummary.totalActiveAmount, cur)}
+              </p>
+            </button>
+          </div>
 
           {/* Movements list */}
           <section className="space-y-2">
@@ -873,6 +934,12 @@ export const FinanceView: React.FC = () => {
           </div>
         );
       })()}
+
+      {/* TAB: ME DEBEN */}
+      {subTab === 'me_deben' && <DebtsPanel direction="owed_to_me" />}
+
+      {/* TAB: YO DEBO */}
+      {subTab === 'yo_debo' && <DebtsPanel direction="i_owe" />}
 
       {/* TAB 3: PAGOS & BÓVEDA */}
       {subTab === 'pagos' && (

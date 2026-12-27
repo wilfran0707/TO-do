@@ -621,6 +621,20 @@ export const ProfileSettingsModal: React.FC = () => {
                     className="w-5 h-5 accent-[var(--accent)] shrink-0"
                   />
                 </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-xs font-medium">
+                    Vencimientos de deudas (Me deben y Yo debo)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.notifyDebtsDue ?? true}
+                    onChange={(e) =>
+                      void updateNotificationPrefs({ notifyDebtsDue: e.target.checked })
+                    }
+                    className="w-5 h-5 accent-[var(--accent)] shrink-0"
+                  />
+                </label>
               </div>
 
               {/* Opt-in real closed-app push via ntfy.sh */}

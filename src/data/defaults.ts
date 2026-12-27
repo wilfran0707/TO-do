@@ -4,6 +4,7 @@ import type {
   CalendarEvent,
   CategoryDef,
   CurrencyCode,
+  DebtRecord,
   FinanceTransaction,
   Profile,
   ReceiptRecord,
@@ -164,7 +165,7 @@ export function createDefaultProfile(params: CreateProfileParams): Profile {
     pinSalt: params.pinSalt,
     taskCategories: DEFAULT_TASK_CATEGORIES.map((c) => ({ ...c, keywords: [...c.keywords] })),
     expenseCategories: DEFAULT_EXPENSE_CATEGORIES.map((c) => ({ ...c, keywords: [...c.keywords] })),
-    calendarLayers: { showBills: false, showTasks: false },
+    calendarLayers: { showBills: false, showTasks: false, showDebts: true },
     createdAt: new Date().toISOString(),
   };
 }
@@ -177,6 +178,7 @@ export interface SampleDataBundle {
   wishlist: WishlistItem[];
   goals: SavingsGoal[];
   events: CalendarEvent[];
+  debts: DebtRecord[];
 }
 
 function createSampleReceiptBlob(serviceName: string, amountText: string, dateIso: string): ReceiptRecord | null {
@@ -523,6 +525,58 @@ export function generateSampleDataForProfile(
     },
   ];
 
+  const debts: DebtRecord[] = [
+    {
+      id: genId('debt'),
+      profileId,
+      direction: 'owed_to_me',
+      personName: 'Sofía',
+      initialAmount: roundAmt(80_000),
+      sinceDate: addDaysISO(todayIso, -6),
+      dueDate: addDaysISO(todayIso, 4),
+      reason: 'Pedido compartido',
+      payments: [
+        {
+          id: genId('dpay'),
+          amount: roundAmt(30_000),
+          date: addDaysISO(todayIso, -2),
+          note: 'Primer abono',
+          createdAt: now,
+        },
+      ],
+      affectBalanceOnCreate: false,
+      needsConfirmation: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: genId('debt'),
+      profileId,
+      direction: 'i_owe',
+      personName: 'Tienda del barrio',
+      initialAmount: roundAmt(120_000),
+      sinceDate: addDaysISO(todayIso, -12),
+      dueDate: addDaysISO(todayIso, 2),
+      reason: 'Compra a plazos',
+      priority: 'medium',
+      totalInstallments: 3,
+      payments: [
+        {
+          id: genId('dpay'),
+          amount: roundAmt(40_000),
+          date: addDaysISO(todayIso, -5),
+          note: 'Cuota 1',
+          installmentsCount: 1,
+          createdAt: now,
+        },
+      ],
+      affectBalanceOnCreate: false,
+      needsConfirmation: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
   return {
     tasks,
     transactions,
@@ -531,5 +585,6 @@ export function generateSampleDataForProfile(
     wishlist,
     goals,
     events,
+    debts,
   };
 }

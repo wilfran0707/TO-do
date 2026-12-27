@@ -151,7 +151,7 @@ function writeMetaToIdb(db, key, value) {
 
 async function runBackgroundReminders() {
   const db = await new Promise((resolve, reject) => {
-    const req = indexedDB.open('flujo_db', 1);
+    const req = indexedDB.open('flujo_db');
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });

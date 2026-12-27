@@ -9,6 +9,8 @@ import {
   ChevronUp,
   Clock,
   Flame,
+  HandCoins,
+  Landmark,
   MapPin,
   Pencil,
   Plus,
@@ -36,6 +38,7 @@ export const TasksView: React.FC = () => {
     tasks,
     bills,
     events,
+    debts,
     addTask,
     updateTask,
     toggleTaskComplete,
@@ -45,6 +48,7 @@ export const TasksView: React.FC = () => {
     unconfirmedItems,
     setReviewOpen,
     setActiveTab,
+    openFinanceSubTab,
   } = useApp();
 
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -70,8 +74,8 @@ export const TasksView: React.FC = () => {
 
   const today = todayISO();
   const feed = useMemo(
-    () => buildUnifiedTodayFeed(tasks, bills, events, today),
-    [bills, events, tasks, today]
+    () => buildUnifiedTodayFeed(tasks, bills, events, today, debts),
+    [bills, debts, events, tasks, today]
   );
 
   if (!activeProfile) return null;
@@ -83,11 +87,15 @@ export const TasksView: React.FC = () => {
     return true;
   });
 
-  // Bills due today/overdue and today's events are ALWAYS "Hoy sí o sí"
+  // Bills due today/overdue, debts due/overdue, and today's events are ALWAYS "Hoy sí o sí"
   const visibleBills = categoryFilter === 'all' ? feed.todayBills : [];
+  const visibleDebts = categoryFilter === 'all' ? feed.todayDebts : [];
   const visibleEvents = categoryFilter === 'all' ? feed.todayEvents : [];
   const hasVisibleTodayItems =
-    filteredTasks.length > 0 || visibleBills.length > 0 || visibleEvents.length > 0;
+    filteredTasks.length > 0 ||
+    visibleBills.length > 0 ||
+    visibleDebts.length > 0 ||
+    visibleEvents.length > 0;
 
   const unconfirmedTodayCount = unconfirmedItems.length;
 
@@ -311,6 +319,66 @@ export const TasksView: React.FC = () => {
               </div>
             ))}
 
+            {/* Due / overdue debts for today */}
+            {visibleDebts.map(({ debt, metrics, statusLabel }) => {
+              const isOwedToMe = debt.direction === 'owed_to_me';
+              const isOverdue = metrics.status === 'overdue';
+              return (
+                <div
+                  key={`today-debt-${debt.id}`}
+                  data-testid="today-debt-card"
+                  className={`app-card rounded-2xl p-3.5 ${
+                    isOwedToMe
+                      ? 'border-teal-400/70 dark:border-teal-400/50'
+                      : 'border-rose-400/70 dark:border-rose-400/50'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            isOwedToMe
+                              ? 'bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-200'
+                              : 'bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-200'
+                          }`}
+                        >
+                          {isOwedToMe ? (
+                            <HandCoins className="w-3 h-3" />
+                          ) : (
+                            <Landmark className="w-3 h-3" />
+                          )}
+                          {isOwedToMe ? 'Me deben' : 'Yo debo'}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-200">
+                          {isOverdue ? (
+                            <AlertTriangle className="w-3 h-3" />
+                          ) : (
+                            <Flame className="w-3 h-3" />
+                          )}
+                          {isOverdue ? statusLabel : 'Hoy sí o sí'}
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold leading-snug">
+                        {isOwedToMe ? `Cobrar a ${debt.personName}` : `Pagar a ${debt.personName}`}
+                      </p>
+                      <p className="text-xs text-subtle mt-0.5 tabular-nums">
+                        {statusLabel} · {formatMoney(metrics.remainingAmount, cur)}
+                        {debt.reason ? ` · ${debt.reason}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openFinanceSubTab(isOwedToMe ? 'me_deben' : 'yo_debo')}
+                      className="min-h-[40px] px-3 rounded-xl border border-app text-xs font-semibold text-accent shrink-0"
+                    >
+                      Ver
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
             {/* Today's calendar events */}
             {visibleEvents.map((ev) => (
               <div
@@ -516,15 +584,23 @@ export const TasksView: React.FC = () => {
                           label: 'Recibo',
                           cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200',
                         }
-                      : item.kind === 'event'
+                      : item.kind === 'debt'
                         ? {
-                            label: 'Evento',
-                            cls: 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-200',
+                            label: item.debtDirection === 'owed_to_me' ? 'Me deben' : 'Yo debo',
+                            cls:
+                              item.debtDirection === 'owed_to_me'
+                                ? 'bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-200'
+                                : 'bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-200',
                           }
-                        : {
-                            label: 'Tarea',
-                            cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200',
-                          };
+                        : item.kind === 'event'
+                          ? {
+                              label: 'Evento',
+                              cls: 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-200',
+                            }
+                          : {
+                              label: 'Tarea',
+                              cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200',
+                            };
 
                   return (
                     <div
@@ -537,6 +613,10 @@ export const TasksView: React.FC = () => {
                         onClick={() => {
                           if (item.kind === 'task' && item.task) openEditSheet(item.task);
                           else if (item.kind === 'bill') setActiveTab('finance');
+                          else if (item.kind === 'debt')
+                            openFinanceSubTab(
+                              item.debtDirection === 'owed_to_me' ? 'me_deben' : 'yo_debo'
+                            );
                           else setActiveTab('calendar');
                         }}
                         className="min-w-0 flex-1 text-left py-0.5"
@@ -551,11 +631,13 @@ export const TasksView: React.FC = () => {
                           </span>
                         </div>
                         <p className="text-sm font-medium truncate">{item.title}</p>
-                        {item.kind === 'bill' && item.amount !== undefined && item.amount > 0 && (
-                          <p className="text-[11px] text-subtle tabular-nums">
-                            {formatMoney(item.amount, cur)}
-                          </p>
-                        )}
+                        {(item.kind === 'bill' || item.kind === 'debt') &&
+                          item.amount !== undefined &&
+                          item.amount > 0 && (
+                            <p className="text-[11px] text-subtle tabular-nums">
+                              {formatMoney(item.amount, cur)}
+                            </p>
+                          )}
                       </button>
 
                       {item.kind === 'task' && item.task ? (

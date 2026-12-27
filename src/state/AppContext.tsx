@@ -11,6 +11,10 @@ import type {
   BillItem,
   CalendarEvent,
   CaptureTargetModule,
+  DebtDirection,
+  DebtPayment,
+  DebtRecord,
+  FinanceSubTab,
   FinanceTransaction,
   MainTab,
   NotificationPrefs,
@@ -27,6 +31,7 @@ import type {
   UrgencyLevel,
   WishlistItem,
 } from '../types/models';
+import { computeDebtMetrics } from '../engine/debtsEngine';
 import {
   buildDueReminderAlerts,
   buildUpcomingScheduledAlerts,
@@ -88,6 +93,9 @@ interface AppContextValue {
 
   activeTab: MainTab;
   setActiveTab: (tab: MainTab) => void;
+  financeSubTab: FinanceSubTab;
+  setFinanceSubTab: (tab: FinanceSubTab) => void;
+  openFinanceSubTab: (tab: FinanceSubTab) => void;
   quickCaptureOpen: boolean;
   setQuickCaptureOpen: (open: boolean) => void;
   reviewOpen: boolean;
@@ -113,6 +121,7 @@ interface AppContextValue {
   wishlist: WishlistItem[];
   goals: SavingsGoal[];
   events: CalendarEvent[];
+  debts: DebtRecord[];
   unconfirmedItems: UnconfirmedItemRef[];
 
   toasts: ToastMessage[];
@@ -213,6 +222,55 @@ interface AppContextValue {
   contributeToGoal: (goalId: string, amount: number, date?: string) => Promise<void>;
   deleteGoal: (goalId: string) => Promise<void>;
 
+  // Debts (Me deben / Yo debo)
+  addDebt: (data: {
+    direction: DebtDirection;
+    personName: string;
+    whatsappPhone?: string;
+    initialAmount: number;
+    sinceDate: string;
+    dueDate?: string;
+    cutoffDay?: number;
+    reason?: string;
+    priority?: PriorityLevel;
+    totalInstallments?: number;
+    affectBalanceOnCreate: boolean;
+  }) => Promise<void>;
+  updateDebt: (
+    debtId: string,
+    patch: Partial<
+      Pick<
+        DebtRecord,
+        | 'personName'
+        | 'whatsappPhone'
+        | 'initialAmount'
+        | 'sinceDate'
+        | 'dueDate'
+        | 'cutoffDay'
+        | 'reason'
+        | 'priority'
+        | 'totalInstallments'
+        | 'needsConfirmation'
+      >
+    >
+  ) => Promise<void>;
+  addDebtPayment: (
+    debtId: string,
+    opts: {
+      amount: number;
+      date: string;
+      note?: string;
+      registerInFinance: boolean;
+      installmentsCount?: number;
+    }
+  ) => Promise<DebtRecord | null>;
+  markDebtPaid: (
+    debtId: string,
+    opts: { date: string; note?: string; registerInFinance: boolean }
+  ) => Promise<DebtRecord | null>;
+  deleteDebtPayment: (debtId: string, paymentId: string) => Promise<void>;
+  deleteDebt: (debtId: string) => Promise<void>;
+
   // Calendar
   addEvent: (data: {
     title: string;
@@ -224,7 +282,7 @@ interface AppContextValue {
   }) => Promise<void>;
   updateEvent: (event: CalendarEvent) => Promise<void>;
   deleteEvent: (eventId: string) => Promise<void>;
-  toggleCalendarLayer: (layer: 'showBills' | 'showTasks') => Promise<void>;
+  toggleCalendarLayer: (layer: 'showBills' | 'showTasks' | 'showDebts') => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -250,6 +308,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingSwitchMode, setPendingSwitchMode] = useState(false);
 
   const [activeTab, setActiveTab] = useState<MainTab>('tasks');
+  const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumen');
+  const openFinanceSubTab = useCallback((tab: FinanceSubTab) => {
+    setFinanceSubTab(tab);
+    setActiveTab('finance');
+  }, []);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -270,6 +333,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [debts, setDebts] = useState<DebtRecord[]>([]);
 
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -311,6 +375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setWishlist(bundle.wishlist);
     setGoals(bundle.goals);
     setEvents(bundle.events);
+    setDebts(bundle.debts ?? []);
     setActiveProfile(profile);
     setActiveTab(getStartTab(profile));
     if (profile.startScreen === 'inbox') {
@@ -327,6 +392,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setWishlist([]);
     setGoals([]);
     setEvents([]);
+    setDebts([]);
   }, []);
 
   // Boot app from IndexedDB
@@ -457,6 +523,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           putManyRecords('wishlist', sample.wishlist),
           putManyRecords('goals', sample.goals),
           putManyRecords('events', sample.events),
+          putManyRecords('debts', sample.debts),
         ]);
       }
 
@@ -551,10 +618,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bills,
       tasks,
       new Date(),
-      activeProfile.currency
+      activeProfile.currency,
+      debts
     );
     void setMeta('scheduledAlerts', alerts);
-  }, [activeProfile, bills, events, lockedProfile, tasks]);
+  }, [activeProfile, bills, debts, events, lockedProfile, tasks]);
 
   // Fire due notifications on startup, every 60s, and when returning to the app
   useEffect(() => {
@@ -575,7 +643,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bills,
         tasks,
         new Date(),
-        activeProfile.currency
+        activeProfile.currency,
+        debts
       );
       if (due.length === 0) return;
 
@@ -610,7 +679,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
-  }, [activeProfile, bills, events, lockedProfile, tasks]);
+  }, [activeProfile, bills, debts, events, lockedProfile, tasks]);
 
   const updateNotificationPrefs = useCallback(
     async (patch: Partial<NotificationPrefs>) => {
@@ -698,10 +767,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bills,
         tasks,
         new Date(),
-        activeProfile.currency
+        activeProfile.currency,
+        debts
       );
       if (upcoming.length === 0) {
-        showToast('No hay eventos, recibos o tareas urgentes en las próximas 72 h.');
+        showToast('No hay eventos, recibos, deudas o tareas urgentes en las próximas 72 h.');
         return 0;
       }
 
@@ -727,7 +797,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return sent;
     },
-    [activeProfile, bills, events, showToast, tasks]
+    [activeProfile, bills, debts, events, showToast, tasks]
   );
 
   const setProfilePin = useCallback(
@@ -804,6 +874,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const newTxs: FinanceTransaction[] = [];
       const newWishes: WishlistItem[] = [];
       const newEvents: CalendarEvent[] = [];
+      const newDebts: DebtRecord[] = [];
 
       const fallbackTaskCat = activeProfile.taskCategories[0]?.id ?? 'personal';
       const fallbackExpCat = activeProfile.expenseCategories[0]?.id ?? 'servicios';
@@ -873,6 +944,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             sourceText: item.rawText,
             createdAt: now,
           });
+        } else if (item.module === 'owed_to_me' || item.module === 'i_owe') {
+          const personName =
+            item.debtMeta?.personName?.trim() ||
+            item.title.split('·')[0].trim() ||
+            'Persona';
+          const reason = item.debtMeta?.reason?.trim() || undefined;
+          const sinceDate = item.debtMeta?.sinceDate || item.date || todayISO();
+          const dueDate = item.debtMeta?.dueDate || (item.date && item.date !== sinceDate ? item.date : undefined);
+          const explicitUrgentCue =
+            /\b(urgente|hoy\s+s[ií]\s+o\s+s[ií]|prioridad|importante|asap|impostergable|ahora\s+mismo|inmediato)\b/i.test(
+              item.rawText
+            );
+          const isDueTodayOrPast = Boolean(dueDate && dueDate <= todayISO());
+          newDebts.push({
+            id: makeId('debt'),
+            profileId: pid,
+            direction: item.module,
+            personName,
+            initialAmount: item.amount ?? 0,
+            sinceDate,
+            dueDate,
+            reason,
+            priority:
+              item.module === 'i_owe'
+                ? explicitUrgentCue || isDueTodayOrPast
+                  ? 'high'
+                  : 'medium'
+                : undefined,
+            payments: [],
+            affectBalanceOnCreate: false,
+            needsConfirmation: true,
+            sourceText: item.rawText,
+            createdAt: now,
+            updatedAt: now,
+          });
         } else if (item.module === 'event') {
           newEvents.push({
             id: makeId('evt'),
@@ -908,6 +1014,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         putManyRecords('transactions', newTxs),
         putManyRecords('wishlist', newWishes),
         putManyRecords('events', newEvents),
+        putManyRecords('debts', newDebts),
       ]);
 
       if (newTasks.length) setTasks((prev) => [...newTasks, ...prev]);
@@ -915,17 +1022,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (newTxs.length) setTransactions((prev) => [...newTxs, ...prev]);
       if (newWishes.length) setWishlist((prev) => [...newWishes, ...prev]);
       if (newEvents.length) setEvents((prev) => [...newEvents, ...prev]);
+      if (newDebts.length) setDebts((prev) => [...newDebts, ...prev]);
 
-      // Non-blocking ntfy scheduling for captured events/bills
+      // Non-blocking ntfy scheduling for captured events/bills/debts
       const prefs = getEffectiveNotificationPrefs(activeProfile);
-      if (prefs.ntfyTopic && (newEvents.length > 0 || newBills.length > 0)) {
+      if (prefs.ntfyTopic && (newEvents.length > 0 || newBills.length > 0 || newDebts.length > 0)) {
         const alerts = buildUpcomingScheduledAlerts(
           { ...prefs, enabled: true },
           newEvents,
           newBills,
           [],
           new Date(),
-          activeProfile.currency
+          activeProfile.currency,
+          newDebts
         );
         for (const alert of alerts.slice(0, 6)) {
           void sendNtfyPush(prefs.ntfyTopic, {
@@ -1019,8 +1128,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
     }
+    for (const d of debts) {
+      if (d.needsConfirmation) {
+        out.push({
+          id: d.id,
+          module: d.direction,
+          title: d.reason ? `${d.personName} · ${d.reason}` : d.personName,
+          subtitle: d.direction === 'owed_to_me' ? 'Finanzas · Me deben' : 'Finanzas · Yo debo',
+          date: d.dueDate ?? d.sinceDate,
+          amount: d.initialAmount,
+          rawText: d.sourceText,
+        });
+      }
+    }
     return out;
-  }, [bills, events, tasks, transactions, wishlist]);
+  }, [bills, debts, events, tasks, transactions, wishlist]);
 
   const confirmUnconfirmedItem = useCallback(async (ref: UnconfirmedItemRef) => {
     if (ref.module === 'task') {
@@ -1053,8 +1175,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updated = { ...target, needsConfirmation: false, updatedAt: new Date().toISOString() };
       await putRecord('events', updated);
       setEvents((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+    } else if (ref.module === 'owed_to_me' || ref.module === 'i_owe') {
+      const target = debts.find((d) => d.id === ref.id);
+      if (!target) return;
+      const updated = { ...target, needsConfirmation: false, updatedAt: new Date().toISOString() };
+      await putRecord('debts', updated);
+      setDebts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
     }
-  }, [bills, events, tasks, transactions, wishlist]);
+  }, [bills, debts, events, tasks, transactions, wishlist]);
 
   const confirmAllUnconfirmed = useCallback(async () => {
     const now = new Date().toISOString();
@@ -1063,6 +1191,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const txUp = transactions.filter((t) => t.needsConfirmation).map((t) => ({ ...t, needsConfirmation: false }));
     const wUp = wishlist.filter((w) => w.needsConfirmation).map((w) => ({ ...w, needsConfirmation: false }));
     const eUp = events.filter((e) => e.needsConfirmation).map((e) => ({ ...e, needsConfirmation: false, updatedAt: now }));
+    const dUp = debts.filter((d) => d.needsConfirmation).map((d) => ({ ...d, needsConfirmation: false, updatedAt: now }));
 
     await Promise.all([
       putManyRecords('tasks', tUp),
@@ -1070,6 +1199,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       putManyRecords('transactions', txUp),
       putManyRecords('wishlist', wUp),
       putManyRecords('events', eUp),
+      putManyRecords('debts', dUp),
     ]);
 
     setTasks((prev) => prev.map((t) => ({ ...t, needsConfirmation: false })));
@@ -1077,9 +1207,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTransactions((prev) => prev.map((t) => ({ ...t, needsConfirmation: false })));
     setWishlist((prev) => prev.map((w) => ({ ...w, needsConfirmation: false })));
     setEvents((prev) => prev.map((e) => ({ ...e, needsConfirmation: false })));
+    setDebts((prev) => prev.map((d) => ({ ...d, needsConfirmation: false })));
     setReviewOpen(false);
     showToast('Todo confirmado', 'success');
-  }, [bills, events, showToast, tasks, transactions, wishlist]);
+  }, [bills, debts, events, showToast, tasks, transactions, wishlist]);
 
   const deleteUnconfirmedItem = useCallback(async (ref: UnconfirmedItemRef) => {
     if (ref.module === 'task') {
@@ -1097,6 +1228,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (ref.module === 'event') {
       await deleteRecord('events', ref.id);
       setEvents((prev) => prev.filter((e) => e.id !== ref.id));
+    } else if (ref.module === 'owed_to_me' || ref.module === 'i_owe') {
+      await deleteRecord('debts', ref.id);
+      setDebts((prev) => prev.filter((d) => d.id !== ref.id));
     }
   }, []);
 
@@ -1263,7 +1397,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!target) return;
 
       const isLinked = Boolean(
-        target.linkedBillId || target.linkedGoalId || target.linkedWishlistId
+        target.linkedBillId ||
+          target.linkedGoalId ||
+          target.linkedWishlistId ||
+          target.linkedDebtId
       );
       const nextType: TransactionType =
         !isLinked && patch.type ? patch.type : target.type;
@@ -1327,11 +1464,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      // Keep linked debt payment synced when edited from Finance movements
+      if (target.linkedDebtId && target.linkedDebtPaymentId) {
+        const debt = debts.find((d) => d.id === target.linkedDebtId);
+        if (debt) {
+          const updatedDebt: DebtRecord = {
+            ...debt,
+            payments: debt.payments.map((p) =>
+              p.id === target.linkedDebtPaymentId
+                ? { ...p, amount: patch.amount, date: patch.date }
+                : p
+            ),
+            updatedAt: new Date().toISOString(),
+          };
+          writes.push(putRecord('debts', updatedDebt));
+          setDebts((prev) => prev.map((d) => (d.id === updatedDebt.id ? updatedDebt : d)));
+        }
+      }
+
       await Promise.all(writes);
       setTransactions((prev) => prev.map((t) => (t.id === updatedTx.id ? updatedTx : t)));
       showToast('Movimiento actualizado', 'success');
     },
-    [bills, goals, showToast, transactions, wishlist]
+    [bills, debts, goals, showToast, transactions, wishlist]
   );
 
   const deleteTransaction = useCallback(
@@ -1368,12 +1523,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setGoals((prev) => prev.map((g) => (g.id === updatedGoal.id ? updatedGoal : g)));
         }
       }
+      // If linked to a debt payment or initial loan transaction, unlink cleanly without deleting the debt
+      if (target.linkedDebtId) {
+        const debt = debts.find((d) => d.id === target.linkedDebtId);
+        if (debt) {
+          const updatedDebt: DebtRecord = {
+            ...debt,
+            initialTransactionId:
+              debt.initialTransactionId === txId ? undefined : debt.initialTransactionId,
+            payments: target.linkedDebtPaymentId
+              ? debt.payments.map((p) =>
+                  p.id === target.linkedDebtPaymentId
+                    ? { ...p, linkedTransactionId: undefined }
+                    : p
+                )
+              : debt.payments,
+            updatedAt: new Date().toISOString(),
+          };
+          await putRecord('debts', updatedDebt);
+          setDebts((prev) => prev.map((d) => (d.id === updatedDebt.id ? updatedDebt : d)));
+        }
+      }
 
       await deleteRecord('transactions', txId);
       setTransactions((prev) => prev.filter((t) => t.id !== txId));
       showToast('Movimiento eliminado');
     },
-    [bills, goals, showToast, transactions]
+    [bills, debts, goals, showToast, transactions]
   );
 
   const addBill = useCallback(
@@ -1766,6 +1942,310 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setGoals((prev) => prev.filter((g) => g.id !== goalId));
   }, []);
 
+  // Debts CRUD (Me deben / Yo debo)
+  const addDebt = useCallback(
+    async (data: {
+      direction: DebtDirection;
+      personName: string;
+      whatsappPhone?: string;
+      initialAmount: number;
+      sinceDate: string;
+      dueDate?: string;
+      cutoffDay?: number;
+      reason?: string;
+      priority?: PriorityLevel;
+      totalInstallments?: number;
+      affectBalanceOnCreate: boolean;
+    }) => {
+      if (!activeProfile) return;
+      const now = new Date().toISOString();
+      const debtId = makeId('debt');
+      const cleanName = data.personName.trim();
+      let initialTx: FinanceTransaction | undefined;
+
+      if (data.affectBalanceOnCreate && data.initialAmount > 0) {
+        const isOwedToMe = data.direction === 'owed_to_me';
+        initialTx = {
+          id: makeId('tx'),
+          profileId: activeProfile.id,
+          type: isOwedToMe ? 'expense' : 'income',
+          title: isOwedToMe
+            ? `Préstamo a ${cleanName}`
+            : `Préstamo recibido: ${cleanName}`,
+          amount: data.initialAmount,
+          date: data.sinceDate,
+          monthKey: monthKeyFromISO(data.sinceDate),
+          categoryId: isOwedToMe ? 'deudas' : 'ingresos',
+          linkedDebtId: debtId,
+          needsConfirmation: false,
+          createdAt: now,
+        };
+      }
+
+      const debt: DebtRecord = {
+        id: debtId,
+        profileId: activeProfile.id,
+        direction: data.direction,
+        personName: cleanName,
+        whatsappPhone: data.whatsappPhone?.trim() || undefined,
+        initialAmount: data.initialAmount,
+        sinceDate: data.sinceDate,
+        dueDate: data.dueDate || undefined,
+        cutoffDay: data.cutoffDay && data.cutoffDay >= 1 && data.cutoffDay <= 31 ? Math.floor(data.cutoffDay) : undefined,
+        reason: data.reason?.trim() || undefined,
+        priority: data.direction === 'i_owe' ? (data.priority ?? 'medium') : undefined,
+        totalInstallments:
+          data.direction === 'i_owe' && data.totalInstallments && data.totalInstallments >= 1
+            ? Math.floor(data.totalInstallments)
+            : undefined,
+        payments: [],
+        affectBalanceOnCreate: Boolean(data.affectBalanceOnCreate),
+        initialTransactionId: initialTx?.id,
+        needsConfirmation: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const writes: Promise<unknown>[] = [putRecord('debts', debt)];
+      if (initialTx) writes.push(putRecord('transactions', initialTx));
+      await Promise.all(writes);
+
+      setDebts((prev) => [debt, ...prev]);
+      if (initialTx) setTransactions((prev) => [initialTx!, ...prev]);
+
+      showToast(
+        data.direction === 'owed_to_me'
+          ? 'Préstamo registrado en Me deben'
+          : 'Deuda registrada en Yo debo',
+        'success'
+      );
+
+      const prefs = getEffectiveNotificationPrefs(activeProfile);
+      if (prefs.ntfyTopic && (debt.dueDate || debt.cutoffDay)) {
+        const debtAlerts = buildUpcomingScheduledAlerts(
+          { ...prefs, enabled: true, notifyDebtsDue: true },
+          [],
+          [],
+          [],
+          new Date(),
+          activeProfile.currency,
+          [debt]
+        );
+        for (const alert of debtAlerts.slice(0, 3)) {
+          void sendNtfyPush(prefs.ntfyTopic, {
+            title: alert.title,
+            body: alert.body,
+            atUnixSeconds: Math.floor(alert.triggerAt / 1000),
+            clickUrl: window.location.href,
+          });
+        }
+      }
+    },
+    [activeProfile, showToast]
+  );
+
+  const updateDebt = useCallback(
+    async (
+      debtId: string,
+      patch: Partial<
+        Pick<
+          DebtRecord,
+          | 'personName'
+          | 'whatsappPhone'
+          | 'initialAmount'
+          | 'sinceDate'
+          | 'dueDate'
+          | 'cutoffDay'
+          | 'reason'
+          | 'priority'
+          | 'totalInstallments'
+          | 'needsConfirmation'
+        >
+      >
+    ) => {
+      const target = debts.find((d) => d.id === debtId);
+      if (!target) return;
+      const updated: DebtRecord = {
+        ...target,
+        ...patch,
+        personName:
+          patch.personName !== undefined ? patch.personName.trim() || target.personName : target.personName,
+        whatsappPhone:
+          patch.whatsappPhone !== undefined ? patch.whatsappPhone.trim() || undefined : target.whatsappPhone,
+        reason: patch.reason !== undefined ? patch.reason.trim() || undefined : target.reason,
+        dueDate: patch.dueDate !== undefined ? patch.dueDate || undefined : target.dueDate,
+        cutoffDay:
+          patch.cutoffDay !== undefined
+            ? patch.cutoffDay && patch.cutoffDay >= 1 && patch.cutoffDay <= 31
+              ? Math.floor(patch.cutoffDay)
+              : undefined
+            : target.cutoffDay,
+        totalInstallments:
+          patch.totalInstallments !== undefined
+            ? patch.totalInstallments && patch.totalInstallments >= 1
+              ? Math.floor(patch.totalInstallments)
+              : undefined
+            : target.totalInstallments,
+        updatedAt: new Date().toISOString(),
+      };
+      await putRecord('debts', updated);
+      setDebts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      showToast('Registro actualizado', 'success');
+    },
+    [debts, showToast]
+  );
+
+  const addDebtPayment = useCallback(
+    async (
+      debtId: string,
+      opts: {
+        amount: number;
+        date: string;
+        note?: string;
+        registerInFinance: boolean;
+        installmentsCount?: number;
+      }
+    ): Promise<DebtRecord | null> => {
+      if (!activeProfile || opts.amount <= 0) return null;
+      const target = debts.find((d) => d.id === debtId);
+      if (!target) return null;
+
+      const now = new Date().toISOString();
+      const paymentId = makeId('dpay');
+      let linkedTx: FinanceTransaction | undefined;
+
+      if (opts.registerInFinance) {
+        const isOwedToMe = target.direction === 'owed_to_me';
+        linkedTx = {
+          id: makeId('tx'),
+          profileId: activeProfile.id,
+          type: isOwedToMe ? 'income' : 'expense',
+          title: isOwedToMe
+            ? `Abono de ${target.personName}`
+            : `Abono a ${target.personName}`,
+          amount: opts.amount,
+          date: opts.date,
+          monthKey: monthKeyFromISO(opts.date),
+          categoryId: isOwedToMe ? 'ingresos' : 'deudas',
+          linkedDebtId: target.id,
+          linkedDebtPaymentId: paymentId,
+          needsConfirmation: false,
+          createdAt: now,
+        };
+      }
+
+      const payment: DebtPayment = {
+        id: paymentId,
+        amount: opts.amount,
+        date: opts.date,
+        note: opts.note?.trim() || undefined,
+        linkedTransactionId: linkedTx?.id,
+        installmentsCount:
+          target.totalInstallments && opts.installmentsCount && opts.installmentsCount >= 1
+            ? Math.floor(opts.installmentsCount)
+            : target.totalInstallments
+              ? 1
+              : undefined,
+        createdAt: now,
+      };
+
+      const updated: DebtRecord = {
+        ...target,
+        payments: [...target.payments, payment],
+        needsConfirmation: false,
+        updatedAt: now,
+      };
+
+      const writes: Promise<unknown>[] = [putRecord('debts', updated)];
+      if (linkedTx) writes.push(putRecord('transactions', linkedTx));
+      await Promise.all(writes);
+
+      setDebts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      if (linkedTx) setTransactions((prev) => [linkedTx!, ...prev]);
+
+      const metrics = computeDebtMetrics(updated, todayISO());
+      showToast(
+        metrics.status === 'paid'
+          ? `¡Deuda con ${target.personName} saldada!`
+          : opts.registerInFinance
+            ? 'Abono registrado y reflejado en Finanzas'
+            : 'Abono registrado',
+        'success'
+      );
+      return updated;
+    },
+    [activeProfile, debts, showToast]
+  );
+
+  const markDebtPaid = useCallback(
+    async (
+      debtId: string,
+      opts: { date: string; note?: string; registerInFinance: boolean }
+    ): Promise<DebtRecord | null> => {
+      const target = debts.find((d) => d.id === debtId);
+      if (!target) return null;
+      const metrics = computeDebtMetrics(target, todayISO());
+      if (metrics.remainingAmount <= 0) return target;
+      return addDebtPayment(debtId, {
+        amount: metrics.remainingAmount,
+        date: opts.date,
+        note: opts.note?.trim() || 'Pago total / Saldo saldado',
+        registerInFinance: opts.registerInFinance,
+        installmentsCount: metrics.installmentsRemaining || undefined,
+      });
+    },
+    [addDebtPayment, debts]
+  );
+
+  const deleteDebtPayment = useCallback(
+    async (debtId: string, paymentId: string) => {
+      const target = debts.find((d) => d.id === debtId);
+      if (!target) return;
+      const payment = target.payments.find((p) => p.id === paymentId);
+      if (!payment) return;
+
+      const updated: DebtRecord = {
+        ...target,
+        payments: target.payments.filter((p) => p.id !== paymentId),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const writes: Promise<unknown>[] = [putRecord('debts', updated)];
+      if (payment.linkedTransactionId) {
+        writes.push(deleteRecord('transactions', payment.linkedTransactionId));
+      }
+      await Promise.all(writes);
+
+      setDebts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      if (payment.linkedTransactionId) {
+        setTransactions((prev) => prev.filter((t) => t.id !== payment.linkedTransactionId));
+      }
+      showToast('Abono eliminado');
+    },
+    [debts, showToast]
+  );
+
+  const deleteDebt = useCallback(
+    async (debtId: string) => {
+      const linkedTxIds = transactions
+        .filter((t) => t.linkedDebtId === debtId)
+        .map((t) => t.id);
+
+      await Promise.all([
+        deleteRecord('debts', debtId),
+        ...linkedTxIds.map((id) => deleteRecord('transactions', id)),
+      ]);
+
+      setDebts((prev) => prev.filter((d) => d.id !== debtId));
+      if (linkedTxIds.length > 0) {
+        const idSet = new Set(linkedTxIds);
+        setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+      }
+      showToast('Registro eliminado');
+    },
+    [showToast, transactions]
+  );
+
   // Calendar CRUD
   const addEvent = useCallback(
     async (data: {
@@ -1831,11 +2311,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const toggleCalendarLayer = useCallback(
-    async (layer: 'showBills' | 'showTasks') => {
+    async (layer: 'showBills' | 'showTasks' | 'showDebts') => {
       if (!activeProfile) return;
+      const currentValue =
+        layer === 'showDebts'
+          ? activeProfile.calendarLayers.showDebts ?? true
+          : activeProfile.calendarLayers[layer];
       const updatedLayers = {
         ...activeProfile.calendarLayers,
-        [layer]: !activeProfile.calendarLayers[layer],
+        [layer]: !currentValue,
       };
       await updateProfile({ calendarLayers: updatedLayers });
     },
@@ -1854,6 +2338,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       installPwa,
       activeTab,
       setActiveTab,
+      financeSubTab,
+      setFinanceSubTab,
+      openFinanceSubTab,
       quickCaptureOpen,
       setQuickCaptureOpen,
       reviewOpen,
@@ -1876,6 +2363,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       wishlist,
       goals,
       events,
+      debts,
       unconfirmedItems,
       toasts,
       showToast,
@@ -1915,6 +2403,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addGoal,
       contributeToGoal,
       deleteGoal,
+      addDebt,
+      updateDebt,
+      addDebtPayment,
+      markDebtPaid,
+      deleteDebtPayment,
+      deleteDebt,
       addEvent,
       updateEvent,
       deleteEvent,
@@ -1924,6 +2418,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeProfile,
       activeTab,
       addBill,
+      addDebt,
+      addDebtPayment,
       addEvent,
       addGoal,
       addTask,
@@ -1937,7 +2433,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       confirmUnconfirmedItem,
       contributeToGoal,
       createProfile,
+      debts,
       deleteBill,
+      deleteDebt,
+      deleteDebtPayment,
       deleteEvent,
       deleteGoal,
       deleteProfile,
@@ -1949,6 +2448,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dismissToast,
       enableNotifications,
       events,
+      financeSubTab,
       generateRecurringBillsForMonth,
       getReceiptBlobUrl,
       goals,
@@ -1958,8 +2458,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       loadIntoState,
       lockCurrentProfile,
       lockedProfile,
+      markDebtPaid,
       markWishlistPurchased,
       notificationPermission,
+      openFinanceSubTab,
       openSettings,
       payBill,
       profiles,
@@ -1985,6 +2487,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unconfirmedItems,
       unlockWithPin,
       unpayBill,
+      updateDebt,
       updateEvent,
       updateNotificationPrefs,
       updateProfile,

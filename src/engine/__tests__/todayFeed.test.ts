@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildUnifiedTodayFeed } from '../todayFeed';
-import type { BillItem, CalendarEvent, TaskItem } from '../../types/models';
+import type { BillItem, CalendarEvent, DebtRecord, TaskItem } from '../../types/models';
 
 describe('buildUnifiedTodayFeed', () => {
   const tasks: TaskItem[] = [
@@ -136,5 +136,57 @@ describe('buildUnifiedTodayFeed', () => {
     );
     expect(feedDec28.todayEvents.map((e) => e.id)).toEqual(['e-future']);
     expect(feedDec28.upcomingAll).toHaveLength(0);
+  });
+
+  it('surfaces active debts due today/overdue in Hoy and future debts in upcomingAll', () => {
+    const debts: DebtRecord[] = [
+      {
+        id: 'd-today',
+        profileId: 'p1',
+        direction: 'i_owe',
+        personName: 'Carlos',
+        initialAmount: 80_000,
+        sinceDate: '2026-12-20',
+        dueDate: '2026-12-25',
+        payments: [],
+        affectBalanceOnCreate: false,
+        needsConfirmation: false,
+        createdAt: '2026-12-20',
+        updatedAt: '2026-12-20',
+      },
+      {
+        id: 'd-future',
+        profileId: 'p1',
+        direction: 'owed_to_me',
+        personName: 'María',
+        initialAmount: 50_000,
+        sinceDate: '2026-12-25',
+        dueDate: '2026-12-30',
+        payments: [],
+        affectBalanceOnCreate: false,
+        needsConfirmation: false,
+        createdAt: '2026-12-25',
+        updatedAt: '2026-12-25',
+      },
+      {
+        id: 'd-paid',
+        profileId: 'p1',
+        direction: 'i_owe',
+        personName: 'Banco',
+        initialAmount: 100_000,
+        sinceDate: '2026-12-01',
+        dueDate: '2026-12-25',
+        payments: [{ id: 'p1', amount: 100_000, date: '2026-12-24', createdAt: '2026-12-24' }],
+        affectBalanceOnCreate: false,
+        needsConfirmation: false,
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-24',
+      },
+    ];
+
+    const feed = buildUnifiedTodayFeed(tasks, bills, events, '2026-12-25', debts);
+    expect(feed.todayDebts.map((d) => d.debt.id)).toEqual(['d-today']);
+    expect(feed.upcomingAll.some((u) => u.kind === 'debt' && u.id === 'd-future')).toBe(true);
+    expect(feed.totalTodayCount).toBe(5);
   });
 });

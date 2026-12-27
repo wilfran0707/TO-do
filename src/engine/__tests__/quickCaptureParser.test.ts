@@ -230,4 +230,40 @@ describe('quickCaptureParser', () => {
     expect(canWait.module).toBe('task');
     expect(canWait.urgency).toBe('normal');
   });
+
+  it('routes "Me deben" and "Yo debo" phrases with person, amount, dates, and reason', () => {
+    const [maria] = parseQuickCapture(
+      'María me debe 50.000 desde hoy por un pedido',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(maria.module).toBe('owed_to_me');
+    expect(maria.amount).toBe(50_000);
+    expect(maria.debtMeta?.personName).toBe('María');
+    expect(maria.debtMeta?.sinceDate).toBe('2026-12-25');
+    expect(maria.debtMeta?.reason).toBe('Un pedido');
+
+    const [carlos] = parseQuickCapture(
+      'Le debo 80.000 a Carlos desde hoy por el almuerzo',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(carlos.module).toBe('i_owe');
+    expect(carlos.amount).toBe(80_000);
+    expect(carlos.debtMeta?.personName).toBe('Carlos');
+    expect(carlos.debtMeta?.sinceDate).toBe('2026-12-25');
+    expect(carlos.debtMeta?.reason).toBe('El almuerzo');
+
+    const [cuota] = parseQuickCapture(
+      'Pagar 150.000 de la cuota el 5',
+      DEFAULT_TASK_CATEGORIES,
+      DEFAULT_EXPENSE_CATEGORIES,
+      refDate
+    );
+    expect(cuota.module).toBe('i_owe');
+    expect(cuota.amount).toBe(150_000);
+    expect(cuota.debtMeta?.dueDate).toBe('2027-01-05');
+  });
 });
