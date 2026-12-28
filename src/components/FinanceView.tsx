@@ -1,19 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive,
-  ArrowRight,
   CalendarPlus,
-  Camera,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   Heart,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
-  Scale,
   ShoppingBag,
   Target,
   Trash2,
@@ -22,10 +22,16 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../state/AppContext';
-import { computeFinanceBalance, computeMonthlyFinanceSummary } from '../engine/financeCalc';
+import {
+  classifyTransactionBadge,
+  computeFinanceBalance,
+  computeMonthlyFinanceSummary,
+} from '../engine/financeCalc';
 import { summarizeDebtsByDirection } from '../engine/debtsEngine';
+import { detectLikelyFixedExpense, inferExpenseKind } from '../engine/migrations';
 import { formatMoney } from '../utils/currency';
 import {
+  diffDaysISO,
   formatDateShortES,
   formatMonthES,
   monthKeyFromISO,
@@ -35,10 +41,12 @@ import {
 import { formatBytes } from '../utils/imageCompression';
 import { buildBillReminderIcs, downloadIcsFile } from '../utils/icsExport';
 import { parseDecimalInput, sanitizeDecimalInput } from '../utils/numericInput';
-import { BottomSheet } from './BottomSheet';
+import { acquireModalOpenLock, BottomSheet } from './BottomSheet';
 import { DebtsPanel } from './DebtsPanel';
+import { ReceiptPicker } from './ReceiptPicker';
 import type {
   BillItem,
+  ExpenseKind,
   FinanceTransaction,
   PriorityLevel,
   ReceiptMetadata,
@@ -48,11 +56,27 @@ import type {
 
 const GOAL_EMOJIS = ['🛡️', '✈️', '💻', '🏡', '🎓', '🐾', '🚗', '💍'];
 
+type MovementFilter = 'all' | 'income' | 'expense' | 'debt' | 'goal';
+
+function formatPaidDateLabel(iso: string, todayIso: string): string {
+  const diff = diffDaysISO(todayIso, iso);
+  if (diff === 0) return 'Pagado hoy';
+  if (diff === -1) return 'Pagado ayer';
+  return `Pagado el ${formatDateShortES(iso)}`;
+}
+
 export const FinanceView: React.FC = () => {
   const {
     activeProfile,
     financeSubTab: subTab,
     setFinanceSubTab: setSubTab,
+    gastosSubTab,
+    setGastosSubTab,
+    debtsSubTab,
+    setDebtsSubTab,
+    metasSubTab,
+    setMetasSubTab,
+    openFinanceSection,
     transactions,
     bills,
     debts,
@@ -80,9 +104,10 @@ export const FinanceView: React.FC = () => {
   const today = todayISO();
   const [monthKey, setMonthKey] = useState(monthKeyFromISO(today));
   const [balanceScope, setBalanceScope] = useState<'month' | 'all'>('month');
-  const [showVault, setShowVault] = useState(false);
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const [movementFilter, setMovementFilter] = useState<MovementFilter>('all');
 
-  // Vault filters & lightbox
+  // Comprobantes filters & lightbox
   const [vaultServiceFilter, setVaultServiceFilter] = useState('all');
   const [vaultMonthFilter, setVaultMonthFilter] = useState('all');
   const [lightbox, setLightbox] = useState<{ url: string; meta: ReceiptMetadata } | null>(null);
@@ -91,10 +116,14 @@ export const FinanceView: React.FC = () => {
   const [txModalType, setTxModalType] = useState<'income' | 'expense' | null>(null);
   const [editingTx, setEditingTx] = useState<FinanceTransaction | null>(null);
   const [fTxType, setFTxType] = useState<'income' | 'expense'>('expense');
+  const [fExpenseKind, setFExpenseKind] = useState<ExpenseKind>('variable');
+  const [fExpenseKindTouched, setFExpenseKindTouched] = useState(false);
+  const [fFixedAlreadyPaid, setFFixedAlreadyPaid] = useState(true);
   const [billModalOpen, setBillModalOpen] = useState(false);
   const [payingBill, setPayingBill] = useState<BillItem | null>(null);
   const [wishModalOpen, setWishModalOpen] = useState(false);
   const [buyingWish, setBuyingWish] = useState<WishlistItem | null>(null);
+  const [fWishRegisterExpense, setFWishRegisterExpense] = useState(true);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [contributingGoal, setContributingGoal] = useState<SavingsGoal | null>(null);
 
@@ -113,6 +142,11 @@ export const FinanceView: React.FC = () => {
     return () => {
       if (lightbox?.url) URL.revokeObjectURL(lightbox.url);
     };
+  }, [lightbox]);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    return acquireModalOpenLock();
   }, [lightbox]);
 
   const summary = useMemo(
@@ -142,26 +176,6 @@ export const FinanceView: React.FC = () => {
     [activeProfile?.expenseCategories, balanceScope, bills, monthKey, transactions]
   );
 
-  const monthlyBalancePreview = useMemo(
-    () =>
-      computeFinanceBalance(
-        'month',
-        monthKey,
-        transactions,
-        bills,
-        activeProfile?.expenseCategories ?? []
-      ),
-    [activeProfile?.expenseCategories, bills, monthKey, transactions]
-  );
-
-  const scopedIncomeTxs = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.type === 'income' && (balanceScope === 'all' || t.monthKey === monthKey))
-        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
-    [balanceScope, monthKey, transactions]
-  );
-
   const monthTransactions = useMemo(
     () =>
       transactions
@@ -169,6 +183,14 @@ export const FinanceView: React.FC = () => {
         .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
     [monthKey, transactions]
   );
+
+  const filteredMovements = useMemo(() => {
+    if (movementFilter === 'all') return monthTransactions;
+    return monthTransactions.filter((tx) => {
+      const origin = classifyTransactionBadge(tx);
+      return origin.filterGroup === movementFilter;
+    });
+  }, [monthTransactions, movementFilter]);
 
   const monthBills = useMemo(
     () =>
@@ -180,6 +202,32 @@ export const FinanceView: React.FC = () => {
         }),
     [bills, monthKey]
   );
+
+  // Variable expenses read directly from `transactions` (single source of truth — zero duplication)
+  const monthVariableExpenses = useMemo(
+    () =>
+      monthTransactions.filter(
+        (tx) => tx.type === 'expense' && inferExpenseKind(tx) === 'variable'
+      ),
+    [monthTransactions]
+  );
+
+  const monthVariableTotal = useMemo(
+    () => monthVariableExpenses.reduce((sum, tx) => sum + tx.amount, 0),
+    [monthVariableExpenses]
+  );
+
+  const billById = useMemo(() => {
+    const map = new Map<string, BillItem>();
+    for (const b of bills) map.set(b.id, b);
+    return map;
+  }, [bills]);
+
+  const txById = useMemo(() => {
+    const map = new Map<string, FinanceTransaction>();
+    for (const t of transactions) map.set(t.id, t);
+    return map;
+  }, [transactions]);
 
   const vaultServices = useMemo(
     () => Array.from(new Set(receiptsMeta.map((r) => r.serviceName))).sort(),
@@ -214,16 +262,22 @@ export const FinanceView: React.FC = () => {
     setLightbox(null);
   };
 
-  const openTxModal = (type: 'income' | 'expense') => {
+  const openTxModal = (type: 'income' | 'expense', defaultKind: ExpenseKind = 'variable') => {
     setFTitle(type === 'income' ? 'Sueldo / Ingreso' : '');
     setFAmount('');
     setFDate(today);
+    setFExpenseKind(defaultKind);
+    setFExpenseKindTouched(defaultKind === 'fixed');
+    setFFixedAlreadyPaid(true);
+    setFRecurring(true);
     setFCat(
       type === 'income'
         ? 'ingresos'
-        : activeProfile.expenseCategories.find((c) => c.id === 'otros_fin')?.id ??
-          activeProfile.expenseCategories[0]?.id ??
-          'servicios'
+        : defaultKind === 'fixed'
+          ? 'servicios'
+          : activeProfile.expenseCategories.find((c) => c.id === 'otros_fin')?.id ??
+            activeProfile.expenseCategories[0]?.id ??
+            'otros_fin'
     );
     setTxModalType(type);
   };
@@ -241,13 +295,26 @@ export const FinanceView: React.FC = () => {
     e.preventDefault();
     const amount = parseDecimalInput(fAmount);
     if (!txModalType || !fTitle.trim() || !Number.isFinite(amount) || amount <= 0) return;
-    await addTransaction({
-      type: txModalType,
-      title: fTitle,
-      amount,
-      date: fDate,
-      categoryId: fCat,
-    });
+
+    if (txModalType === 'expense' && fExpenseKind === 'fixed') {
+      await addBill({
+        title: fTitle,
+        categoryId: fCat,
+        expectedAmount: amount,
+        dueDate: fDate,
+        recurring: fRecurring,
+        alreadyPaid: fFixedAlreadyPaid,
+      });
+    } else {
+      await addTransaction({
+        type: txModalType,
+        expenseKind: txModalType === 'expense' ? 'variable' : undefined,
+        title: fTitle,
+        amount,
+        date: fDate,
+        categoryId: fCat,
+      });
+    }
     setTxModalType(null);
   };
 
@@ -339,7 +406,7 @@ export const FinanceView: React.FC = () => {
     if (!buyingWish) return;
     const finalPrice = parseDecimalInput(fAmount);
     if (!Number.isFinite(finalPrice) || finalPrice <= 0) return;
-    await markWishlistPurchased(buyingWish.id, finalPrice, fDate);
+    await markWishlistPurchased(buyingWish.id, finalPrice, fDate, fWishRegisterExpense);
     setBuyingWish(null);
   };
 
@@ -366,11 +433,75 @@ export const FinanceView: React.FC = () => {
     setContributingGoal(null);
   };
 
-  const incomeBase = Math.max(summary.totalIncome, summary.totalExpenses + summary.pendingBillsTotal + summary.totalGoalContributions, 1);
+  const incomeBase = Math.max(
+    summary.totalIncome,
+    summary.totalExpenses + summary.pendingBillsTotal + summary.totalGoalContributions,
+    1
+  );
   const committedPct = Math.min(
     100,
-    Math.round(((summary.totalExpenses + summary.pendingBillsTotal + summary.totalGoalContributions) / incomeBase) * 100)
+    Math.round(
+      ((summary.totalExpenses + summary.pendingBillsTotal + summary.totalGoalContributions) /
+        incomeBase) *
+        100
+    )
   );
+
+  const debtNet = owedToMeSummary.totalActiveAmount - iOweSummary.totalActiveAmount;
+  const debtNetPrefix = debtNet > 0 ? '+' : debtNet < 0 ? '−' : '';
+
+  const lightboxNode =
+    lightbox && (
+      <div
+        className="fixed inset-0 z-[70] bg-black/85 flex items-center justify-center p-4 animate-fade-in"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) closeLightbox();
+        }}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Comprobante ${lightbox.meta.serviceName}`}
+          className="w-full max-w-[440px] bg-zinc-900 text-white rounded-3xl overflow-hidden flex flex-col max-h-[90dvh]"
+        >
+          <div className="px-4 py-3 flex items-center justify-between border-b border-white/10">
+            <div className="min-w-0">
+              <p className="text-sm font-bold truncate">{lightbox.meta.serviceName}</p>
+              <p className="text-[11px] text-zinc-300 tabular-nums">
+                {formatMonthES(lightbox.meta.monthKey)} · {lightbox.meta.width}×
+                {lightbox.meta.height} · {formatBytes(lightbox.meta.originalSize)} →{' '}
+                {formatBytes(lightbox.meta.compressedSize)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={closeLightbox}
+              aria-label="Cerrar comprobante"
+              className="w-10 h-10 rounded-xl flex items-center justify-center hover:bg-white/10"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-auto p-3 flex items-center justify-center bg-black">
+            <img
+              src={lightbox.url}
+              alt={`Comprobante de ${lightbox.meta.serviceName}`}
+              className="max-h-[65dvh] w-auto rounded-xl object-contain"
+            />
+          </div>
+          <div className="p-3 flex gap-2 border-t border-white/10">
+            <a
+              href={lightbox.url}
+              download={`comprobante-${lightbox.meta.serviceName.toLowerCase().replace(/\s+/g, '-')}-${lightbox.meta.monthKey}.jpg`}
+              className="flex-1 min-h-[44px] rounded-xl bg-white text-zinc-900 text-xs font-semibold flex items-center justify-center gap-1.5"
+            >
+              <Download className="w-4 h-4" />
+              Descargar imagen
+            </a>
+          </div>
+        </div>
+      </div>
+    );
 
   return (
     <div className="space-y-4">
@@ -378,9 +509,9 @@ export const FinanceView: React.FC = () => {
       <div className="flex items-end justify-between gap-2">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wide text-subtle">
-            Finanzas Personales
+            Control local
           </p>
-          <h1 className="text-2xl font-bold tracking-tight leading-tight">Dinero y Bóveda</h1>
+          <h1 className="text-2xl font-bold tracking-tight leading-tight">Finanzas</h1>
         </div>
         <div className="flex items-center gap-0.5 bg-[var(--card)] border border-app rounded-xl p-0.5 shrink-0">
           <button
@@ -405,267 +536,36 @@ export const FinanceView: React.FC = () => {
         </div>
       </div>
 
-      {/* 7 Scrollable Sub-tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
+      {/* 4 Main Tabs — all fit comfortably on 390px without scrolling */}
+      <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
         {(
           [
             { id: 'resumen', label: 'Resumen' },
-            { id: 'balance', label: 'Balance' },
-            { id: 'me_deben', label: 'Me deben', count: owedToMeSummary.activeCount },
-            { id: 'yo_debo', label: 'Yo debo', count: iOweSummary.activeCount },
-            { id: 'pagos', label: 'Pagos' },
-            { id: 'deseos', label: 'Deseos' },
+            { id: 'gastos', label: 'Gastos' },
+            { id: 'deudas', label: 'Deudas' },
             { id: 'metas', label: 'Metas' },
-          ] as Array<{ id: typeof subTab; label: string; count?: number }>
+          ] as const
         ).map((tab) => (
           <button
             key={tab.id}
             type="button"
-            onClick={() => {
-              setSubTab(tab.id);
-              setShowVault(false);
-            }}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
-              subTab === tab.id
-                ? 'bg-[var(--card)] shadow-sm text-accent'
-                : 'text-muted'
+            onClick={() => setSubTab(tab.id)}
+            className={`min-h-[40px] px-1 rounded-xl text-xs font-semibold transition ${
+              subTab === tab.id ? 'bg-[var(--card)] shadow-sm text-accent' : 'text-muted'
             }`}
           >
             {tab.label}
-            {tab.count !== undefined && tab.count > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft tabular-nums leading-none">
-                {tab.count}
-              </span>
-            )}
           </button>
         ))}
       </div>
 
-      {/* TAB 1: RESUMEN */}
-      {subTab === 'resumen' && (
-        <div className="space-y-4">
-          <div className="rounded-3xl p-5 bg-accent shadow-sm space-y-4">
-            <div>
-              <p className="text-xs opacity-85 font-medium">Saldo realmente libre</p>
-              <p
-                data-testid="free-balance"
-                className="text-3xl font-bold tracking-tight tabular-nums mt-0.5"
-              >
-                {formatMoney(summary.freeBalance, cur)}
-              </p>
-              <p className="text-[11px] opacity-80 mt-1 tabular-nums">
-                Saldo actual {formatMoney(summary.currentBalance, cur)} − {formatMoney(summary.pendingBillsTotal, cur)} en recibos pendientes
-              </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-[11px] opacity-85 tabular-nums">
-                <span>Comprometido / gastado</span>
-                <span>{committedPct}%</span>
-              </div>
-              <div className="h-2 rounded-full bg-[var(--accent-overlay)] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[var(--accent-bar)] transition-all"
-                  style={{ width: `${committedPct}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 pt-1">
-              <div className="rounded-xl bg-[var(--accent-overlay)] px-2.5 py-2">
-                <span className="block text-[10px] opacity-80">Ingresos</span>
-                <span className="block text-xs font-bold tabular-nums truncate">
-                  {formatMoney(summary.totalIncome, cur)}
-                </span>
-              </div>
-              <div className="rounded-xl bg-[var(--accent-overlay)] px-2.5 py-2">
-                <span className="block text-[10px] opacity-80">Gastos</span>
-                <span className="block text-xs font-bold tabular-nums truncate">
-                  {formatMoney(summary.totalExpenses, cur)}
-                </span>
-              </div>
-              <div className="rounded-xl bg-[var(--accent-overlay)] px-2.5 py-2">
-                <span className="block text-[10px] opacity-80">Metas</span>
-                <span className="block text-xs font-bold tabular-nums truncate">
-                  {formatMoney(summary.totalGoalContributions, cur)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Quick Actions */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => openTxModal('income')}
-              className="app-card min-h-[46px] rounded-2xl px-3 flex items-center justify-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
-            >
-              <TrendingUp className="w-4 h-4" />
-              + Ingreso / Sueldo
-            </button>
-            <button
-              type="button"
-              onClick={() => openTxModal('expense')}
-              className="app-card min-h-[46px] rounded-2xl px-3 flex items-center justify-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300"
-            >
-              <TrendingDown className="w-4 h-4" />
-              + Gasto
-            </button>
-          </div>
-
-          {/* Quick Balance Preview */}
-          <button
-            type="button"
-            onClick={() => setSubTab('balance')}
-            className="app-card w-full rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 text-left hover:border-[var(--accent)] transition"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-9 h-9 rounded-xl bg-accent-soft border flex items-center justify-center shrink-0">
-                <Scale className="w-4 h-4 text-accent" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-xs font-bold leading-tight">Balance rápido</p>
-                <p className="text-[11px] text-subtle mt-0.5 tabular-nums truncate">
-                  <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
-                    +{formatMoney(monthlyBalancePreview.totalPlus, cur)}
-                  </span>
-                  {' · '}
-                  <span className="text-rose-700 dark:text-rose-300 font-semibold">
-                    −{formatMoney(monthlyBalancePreview.totalMinusWithPending, cur)}
-                  </span>
-                </p>
-              </div>
-            </div>
-            <span className="text-[11px] font-semibold text-accent inline-flex items-center gap-1 shrink-0">
-              Ver balance
-              <ArrowRight className="w-3.5 h-3.5" />
-            </span>
-          </button>
-
-          {/* Quick-access tiles: Me deben & Yo debo */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => setSubTab('me_deben')}
-              className="app-card rounded-2xl px-3.5 py-3 text-left hover:border-emerald-400 transition space-y-1 min-w-0"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  Me deben
-                </span>
-                <span className="text-[10px] text-subtle tabular-nums">
-                  {owedToMeSummary.activeCount}
-                </span>
-              </div>
-              <p className="text-sm font-bold tabular-nums truncate">
-                {formatMoney(owedToMeSummary.totalActiveAmount, cur)}
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('yo_debo')}
-              className="app-card rounded-2xl px-3.5 py-3 text-left hover:border-rose-400 transition space-y-1 min-w-0"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
-                  Yo debo
-                </span>
-                <span className="text-[10px] text-subtle tabular-nums">
-                  {iOweSummary.activeCount}
-                </span>
-              </div>
-              <p className="text-sm font-bold tabular-nums truncate">
-                {formatMoney(iOweSummary.totalActiveAmount, cur)}
-              </p>
-            </button>
-          </div>
-
-          {/* Movements list */}
-          <section className="space-y-2">
-            <h2 className="text-xs font-semibold text-muted uppercase tracking-wide">
-              Movimientos de {formatMonthES(monthKey)}
-            </h2>
-            {monthTransactions.length === 0 ? (
-              <div className="app-card rounded-2xl p-5 text-center text-xs text-subtle">
-                Sin movimientos este mes todavía.
-              </div>
-            ) : (
-              <div className="app-card rounded-2xl divide-y divide-[var(--border)] overflow-hidden">
-                {monthTransactions.map((tx) => {
-                  const cat = activeProfile.expenseCategories.find((c) => c.id === tx.categoryId);
-                  const isIncome = tx.type === 'income';
-                  const isGoal = tx.type === 'goal_contribution';
-                  return (
-                    <div
-                      key={tx.id}
-                      onClick={() => openEditTxModal(tx)}
-                      className="px-2.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer active:bg-[var(--surface-elevated)] transition"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1 pl-1">
-                        <span className="w-9 h-9 rounded-xl bg-[var(--surface-elevated)] flex items-center justify-center text-base shrink-0">
-                          {isGoal ? '🎯' : cat?.emoji ?? '💸'}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold truncate">{tx.title}</p>
-                          <p className="text-[11px] text-subtle tabular-nums">
-                            {formatDateShortES(tx.date, today)}
-                            {tx.needsConfirmation ? ' · Auto' : ''}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center shrink-0">
-                        <span
-                          className={`text-sm font-bold tabular-nums mr-0.5 ${
-                            isIncome
-                              ? 'text-emerald-700 dark:text-emerald-300'
-                              : isGoal
-                                ? 'text-sky-700 dark:text-sky-300'
-                                : 'text-[var(--text)]'
-                          }`}
-                        >
-                          {isIncome ? '+' : '-'}
-                          {formatMoney(tx.amount, cur)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEditTxModal(tx);
-                          }}
-                          aria-label={`Editar movimiento ${tx.title}`}
-                          className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void deleteTransaction(tx.id);
-                          }}
-                          aria-label={`Eliminar movimiento ${tx.title}`}
-                          className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 transition"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-      {/* TAB 2: BALANCE */}
-      {subTab === 'balance' && (() => {
+      {/* ==================== TAB 1: RESUMEN ==================== */}
+      {subTab === 'resumen' && (() => {
         const br = balanceReport;
         const maxBar = Math.max(br.totalPlus, br.totalMinusWithPending, 1);
         const plusWidth = Math.round((br.totalPlus / maxBar) * 100);
         const minusWidth = Math.round((br.totalMinusWithPending / maxBar) * 100);
         const netPrefix = br.netProjectedBalance > 0 ? '+' : br.netProjectedBalance < 0 ? '−' : '';
-        const realPrefix = br.netRealBalance > 0 ? '+' : br.netRealBalance < 0 ? '−' : '';
         const statusMeta =
           br.status === 'deficit'
             ? {
@@ -684,250 +584,500 @@ export const FinanceView: React.FC = () => {
 
         return (
           <div className="space-y-4">
-            {/* Scope Toggle */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setBalanceScope('month')}
-                className={`min-h-[40px] rounded-xl border text-xs font-semibold transition ${
-                  balanceScope === 'month'
-                    ? 'bg-accent-soft border-[var(--accent)]'
-                    : 'border-app text-muted bg-[var(--card)]'
-                }`}
-              >
-                Este mes ({formatMonthES(monthKey).split(' ')[0]})
-              </button>
-              <button
-                type="button"
-                onClick={() => setBalanceScope('all')}
-                className={`min-h-[40px] rounded-xl border text-xs font-semibold transition ${
-                  balanceScope === 'all'
-                    ? 'bg-accent-soft border-[var(--accent)]'
-                    : 'border-app text-muted bg-[var(--card)]'
-                }`}
-              >
-                Acumulado
-              </button>
-            </div>
-
-            {/* Balance Neto Card */}
-            <div
-              data-testid="balance-net-card"
-              className="app-card rounded-3xl p-5 space-y-4"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="text-xs font-medium text-muted">
-                    {balanceScope === 'month' ? 'Balance proyectado del mes' : 'Balance acumulado'}
-                  </p>
-                  <p className="text-3xl font-bold tracking-tight tabular-nums mt-0.5">
-                    {netPrefix}
-                    {formatMoney(Math.abs(br.netProjectedBalance), cur)}
-                  </p>
-                  <p className="text-[11px] text-subtle mt-1 tabular-nums">
-                    Saldo neto sin pendientes: {realPrefix}
-                    {formatMoney(Math.abs(br.netRealBalance), cur)}
-                    {br.totalPlus > 0 ? ` · ${br.savingsRatePct}% libre` : ''}
-                  </p>
-                </div>
-                <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 ${statusMeta.badge}`}>
-                  {statusMeta.label}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-2xl p-3 bg-emerald-50 border border-emerald-200 dark:bg-emerald-500/10 dark:border-emerald-500/30">
-                  <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 block">
-                    Lo que suma (+)
-                  </span>
-                  <span className="text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-300 block mt-0.5 truncate">
-                    +{formatMoney(br.totalPlus, cur)}
-                  </span>
-                  <span className="text-[10px] text-emerald-800/75 dark:text-emerald-200/75 tabular-nums">
-                    {br.incomeCount} {br.incomeCount === 1 ? 'ingreso' : 'ingresos'}
-                  </span>
-                </div>
-                <div className="rounded-2xl p-3 bg-rose-50 border border-rose-200 dark:bg-rose-500/10 dark:border-rose-500/30">
-                  <span className="text-[11px] font-semibold text-rose-800 dark:text-rose-200 block">
-                    Lo que resta (−)
-                  </span>
-                  <span className="text-base font-bold tabular-nums text-rose-700 dark:text-rose-300 block mt-0.5 truncate">
-                    −{formatMoney(br.totalMinusWithPending, cur)}
-                  </span>
-                  <span className="text-[10px] text-rose-800/75 dark:text-rose-200/75 tabular-nums">
-                    {br.expensesCount + br.pendingBillsCount + br.goalsCount} movimientos
-                  </span>
-                </div>
-              </div>
-
-              {/* Visual comparison bar */}
-              <div className="space-y-2 pt-0.5">
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px] tabular-nums">
-                    <span className="font-medium text-emerald-700 dark:text-emerald-300">Entradas (+)</span>
-                    <span className="font-semibold">{formatMoney(br.totalPlus, cur)}</span>
-                  </div>
-                  <div className="h-2.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-all"
-                      style={{ width: `${br.totalPlus > 0 ? Math.max(4, plusWidth) : 0}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px] tabular-nums">
-                    <span className="font-medium text-rose-700 dark:text-rose-300">Salidas y pendientes (−)</span>
-                    <span className="font-semibold">{formatMoney(br.totalMinusWithPending, cur)}</span>
-                  </div>
-                  <div className="h-2.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-rose-600 dark:bg-rose-400 transition-all"
-                      style={{ width: `${br.totalMinusWithPending > 0 ? Math.max(4, minusWidth) : 0}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Breakdown of what subtracts */}
-            <section className="app-card rounded-2xl p-4 space-y-2.5">
-              <h2 className="text-xs font-bold uppercase tracking-wide text-muted">
-                Desglose de lo que resta (−)
-              </h2>
-              <div className="divide-y divide-[var(--border)]">
-                <div className="py-2.5 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold">Gastos realizados</p>
-                    <p className="text-[11px] text-subtle tabular-nums">
-                      {br.expensesCount} {br.expensesCount === 1 ? 'registro pagado' : 'registros pagados'} (incluye recibos ya pagos)
-                    </p>
-                  </div>
-                  <span className="text-sm font-bold tabular-nums text-rose-700 dark:text-rose-300 shrink-0">
-                    −{formatMoney(br.expensesPaid, cur)}
-                  </span>
-                </div>
-                <div className="py-2.5 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold">Recibos pendientes</p>
-                    <p className="text-[11px] text-subtle tabular-nums">
-                      {br.pendingBillsCount} {br.pendingBillsCount === 1 ? 'obligación por pagar' : 'obligaciones por pagar'}
-                    </p>
-                  </div>
-                  <span className="text-sm font-bold tabular-nums text-amber-700 dark:text-amber-300 shrink-0">
-                    −{formatMoney(br.pendingBills, cur)}
-                  </span>
-                </div>
-                <div className="py-2.5 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold">Apartado a metas</p>
-                    <p className="text-[11px] text-subtle tabular-nums">
-                      {br.goalsCount} {br.goalsCount === 1 ? 'abono' : 'abonos'} reservados para tus objetivos
-                    </p>
-                  </div>
-                  <span className="text-sm font-bold tabular-nums text-sky-700 dark:text-sky-300 shrink-0">
-                    −{formatMoney(br.goalContributions, cur)}
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            {/* Where money is spent by category */}
-            <section className="app-card rounded-2xl p-4 space-y-3">
-              <h2 className="text-xs font-bold uppercase tracking-wide text-muted">
-                ¿En qué cosas se gasta?
-              </h2>
-              {br.expenseBreakdown.length === 0 ? (
-                <p className="text-xs text-subtle py-2">
-                  Aún no hay gastos registrados en este periodo.
+            {/* Hero Saldo realmente libre */}
+            <div className="rounded-3xl p-5 bg-accent shadow-sm space-y-4">
+              <div>
+                <p className="text-xs opacity-85 font-medium">Saldo realmente libre</p>
+                <p
+                  data-testid="free-balance"
+                  className="text-3xl font-bold tracking-tight tabular-nums mt-0.5"
+                >
+                  {formatMoney(summary.freeBalance, cur)}
                 </p>
-              ) : (
-                <div className="space-y-3">
-                  {br.expenseBreakdown.map((cat) => (
-                    <div key={cat.categoryId} className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-8 h-8 rounded-xl bg-[var(--surface-elevated)] flex items-center justify-center text-sm shrink-0">
-                            {cat.emoji}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold truncate">{cat.name}</p>
-                            <p className="text-[10px] text-subtle tabular-nums">
-                              {cat.count} {cat.count === 1 ? 'gasto' : 'gastos'} · {cat.percentOfTotal}%
-                            </p>
-                          </div>
-                        </div>
-                        <span className="text-xs font-bold tabular-nums text-rose-700 dark:text-rose-300 shrink-0">
-                          −{formatMoney(cat.total, cur)}
+                <p className="text-[11px] opacity-80 mt-1 tabular-nums leading-snug">
+                  Saldo actual {formatMoney(summary.currentBalance, cur)} −{' '}
+                  {formatMoney(summary.pendingBillsTotal, cur)} en gastos fijos pendientes
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-[11px] opacity-85 tabular-nums">
+                  <span>Comprometido / gastado</span>
+                  <span>{committedPct}%</span>
+                </div>
+                <div className="h-2 rounded-full bg-[var(--accent-overlay)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent-bar)] transition-all"
+                    style={{ width: `${committedPct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                <div className="rounded-xl bg-[var(--accent-overlay)] px-2.5 py-2">
+                  <span className="block text-[10px] opacity-80">Ingresos</span>
+                  <span className="block text-xs font-bold tabular-nums truncate">
+                    {formatMoney(summary.totalIncome, cur)}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-[var(--accent-overlay)] px-2.5 py-2">
+                  <span className="block text-[10px] opacity-80">Gastos</span>
+                  <span className="block text-xs font-bold tabular-nums truncate">
+                    {formatMoney(summary.totalExpenses, cur)}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-[var(--accent-overlay)] px-2.5 py-2">
+                  <span className="block text-[10px] opacity-80">Apartado</span>
+                  <span className="block text-xs font-bold tabular-nums truncate">
+                    {formatMoney(summary.totalGoalContributions, cur)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Quick Actions */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => openTxModal('income')}
+                className="app-card min-h-[46px] rounded-2xl px-3 flex items-center justify-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+              >
+                <TrendingUp className="w-4 h-4" />
+                + Ingreso
+              </button>
+              <button
+                type="button"
+                onClick={() => openTxModal('expense', 'variable')}
+                className="app-card min-h-[46px] rounded-2xl px-3 flex items-center justify-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300"
+              >
+                <TrendingDown className="w-4 h-4" />
+                + Gasto
+              </button>
+            </div>
+
+            {/* Quick-access tiles: Me deben & Yo debo */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => openFinanceSection('deudas', { debt: 'owed_to_me' })}
+                className="app-card rounded-2xl px-3.5 py-3 text-left hover:border-emerald-400 transition space-y-1 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    Me deben
+                  </span>
+                  <span className="text-[10px] text-subtle tabular-nums">
+                    {owedToMeSummary.activeCount}
+                  </span>
+                </div>
+                <p className="text-sm font-bold tabular-nums truncate">
+                  {formatMoney(owedToMeSummary.totalActiveAmount, cur)}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => openFinanceSection('deudas', { debt: 'i_owe' })}
+                className="app-card rounded-2xl px-3.5 py-3 text-left hover:border-rose-400 transition space-y-1 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                    Yo debo
+                  </span>
+                  <span className="text-[10px] text-subtle tabular-nums">
+                    {iOweSummary.activeCount}
+                  </span>
+                </div>
+                <p className="text-sm font-bold tabular-nums truncate">
+                  {formatMoney(iOweSummary.totalActiveAmount, cur)}
+                </p>
+              </button>
+            </div>
+
+            {/* Collapsible Monthly Breakdown (replaces duplicate Balance tab & card) */}
+            <section className="app-card rounded-2xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setBreakdownOpen((p) => !p)}
+                data-testid="toggle-breakdown"
+                className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between gap-2 text-left"
+              >
+                <div>
+                  <p className="text-xs font-bold">Ver desglose del mes</p>
+                  <p className="text-[11px] text-subtle">
+                    Fijos vs. variables, categorías y préstamos aparte
+                  </p>
+                </div>
+                {breakdownOpen ? (
+                  <ChevronUp className="w-4 h-4 text-muted shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-muted shrink-0" />
+                )}
+              </button>
+
+              {breakdownOpen && (
+                <div className="border-t border-app p-4 space-y-4">
+                  {/* Scope Toggle */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBalanceScope('month')}
+                      className={`min-h-[38px] rounded-xl border text-xs font-semibold transition ${
+                        balanceScope === 'month'
+                          ? 'bg-accent-soft border-[var(--accent)]'
+                          : 'border-app text-muted bg-[var(--card)]'
+                      }`}
+                    >
+                      Este mes ({formatMonthES(monthKey).split(' ')[0]})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBalanceScope('all')}
+                      className={`min-h-[38px] rounded-xl border text-xs font-semibold transition ${
+                        balanceScope === 'all'
+                          ? 'bg-accent-soft border-[var(--accent)]'
+                          : 'border-app text-muted bg-[var(--card)]'
+                      }`}
+                    >
+                      Acumulado
+                    </button>
+                  </div>
+
+                  {/* Comparison bars + status */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-muted tabular-nums">
+                        Resultado proyectado:{' '}
+                        <strong className="text-[var(--text)]">
+                          {netPrefix}
+                          {formatMoney(Math.abs(br.netProjectedBalance), cur)}
+                        </strong>
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${statusMeta.badge}`}
+                      >
+                        {statusMeta.label}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-[11px] tabular-nums">
+                        <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                          Entradas (+)
+                        </span>
+                        <span className="font-semibold">{formatMoney(br.totalPlus, cur)}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-all"
+                          style={{ width: `${br.totalPlus > 0 ? Math.max(4, plusWidth) : 0}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-[11px] tabular-nums">
+                        <span className="font-medium text-rose-700 dark:text-rose-300">
+                          Salidas y pendientes (−)
+                        </span>
+                        <span className="font-semibold">
+                          {formatMoney(br.totalMinusWithPending, cur)}
                         </span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
+                      <div className="h-2 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
                         <div
-                          className="h-full rounded-full transition-all"
+                          className="h-full rounded-full bg-rose-600 dark:bg-rose-400 transition-all"
                           style={{
-                            width: `${Math.max(4, cat.percentOfTotal)}%`,
-                            backgroundColor: cat.color,
+                            width: `${br.totalMinusWithPending > 0 ? Math.max(4, minusWidth) : 0}%`,
                           }}
                         />
                       </div>
                     </div>
-                  ))}
+                  </div>
+
+                  {/* Separated Real Expenses vs Loans Granted vs Debt Payments */}
+                  <div className="divide-y divide-[var(--border)] border-t border-app pt-1">
+                    <div className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-semibold">Gastos fijos pagados</p>
+                        <p className="text-[11px] text-subtle tabular-nums">
+                          {br.fixedExpensesCount}{' '}
+                          {br.fixedExpensesCount === 1 ? 'pago realizado' : 'pagos realizados'}
+                        </p>
+                      </div>
+                      <span className="font-bold tabular-nums text-violet-700 dark:text-violet-300">
+                        −{formatMoney(br.fixedExpensesPaid, cur)}
+                      </span>
+                    </div>
+
+                    <div className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-semibold">Gastos variables</p>
+                        <p className="text-[11px] text-subtle tabular-nums">
+                          {br.variableExpensesCount}{' '}
+                          {br.variableExpensesCount === 1 ? 'gasto suelto' : 'gastos sueltos'}
+                        </p>
+                      </div>
+                      <span className="font-bold tabular-nums text-rose-700 dark:text-rose-300">
+                        −{formatMoney(br.variableExpensesPaid, cur)}
+                      </span>
+                    </div>
+
+                    <div className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-semibold">Gastos fijos pendientes</p>
+                        <p className="text-[11px] text-subtle tabular-nums">
+                          {br.pendingBillsCount}{' '}
+                          {br.pendingBillsCount === 1 ? 'por pagar' : 'por pagar'}
+                        </p>
+                      </div>
+                      <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
+                        −{formatMoney(br.pendingBills, cur)}
+                      </span>
+                    </div>
+
+                    <div className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-semibold">Apartado a metas</p>
+                        <p className="text-[11px] text-subtle tabular-nums">
+                          {br.goalsCount} {br.goalsCount === 1 ? 'abono' : 'abonos'} de ahorro
+                        </p>
+                      </div>
+                      <span className="font-bold tabular-nums text-sky-700 dark:text-sky-300">
+                        −{formatMoney(br.goalContributions, cur)}
+                      </span>
+                    </div>
+
+                    {br.debtPaymentsOutTotal > 0 && (
+                      <div className="py-2 flex items-center justify-between gap-2 text-xs">
+                        <div>
+                          <p className="font-semibold">Abonos a deudas (Yo debo)</p>
+                          <p className="text-[11px] text-subtle tabular-nums">
+                            {br.debtPaymentsOutCount}{' '}
+                            {br.debtPaymentsOutCount === 1 ? 'pago' : 'pagos'}
+                          </p>
+                        </div>
+                        <span className="font-bold tabular-nums text-orange-700 dark:text-orange-300">
+                          −{formatMoney(br.debtPaymentsOutTotal, cur)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Loans granted shown clearly APART from real spending */}
+                  {br.loansGrantedTotal > 0 && (
+                    <div
+                      data-testid="loans-granted-box"
+                      className="rounded-2xl border border-amber-300/70 bg-amber-50/70 dark:bg-amber-500/10 dark:border-amber-400/35 px-3 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                          Préstamos otorgados (por cobrar)
+                        </p>
+                        <p className="text-[11px] text-amber-800/80 dark:text-amber-200/80">
+                          {br.loansGrantedCount}{' '}
+                          {br.loansGrantedCount === 1 ? 'préstamo' : 'préstamos'} · separado de tus
+                          gastos reales
+                        </p>
+                      </div>
+                      <span className="text-xs font-bold tabular-nums text-amber-900 dark:text-amber-200 shrink-0">
+                        {formatMoney(br.loansGrantedTotal, cur)}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Income sources summary */}
+                  {(br.incomeSources.regularIncomeTotal > 0 ||
+                    br.incomeSources.debtRepaymentsInTotal > 0 ||
+                    br.incomeSources.loansReceivedTotal > 0) && (
+                    <div className="space-y-2 border-t border-app pt-3">
+                      <h3 className="text-[11px] font-bold uppercase tracking-wide text-muted">
+                        De dónde entró tu dinero (+)
+                      </h3>
+                      <div className="space-y-1.5 text-xs tabular-nums">
+                        {br.incomeSources.regularIncomeTotal > 0 && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted">💰 Sueldo / Ingreso</span>
+                            <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                              +{formatMoney(br.incomeSources.regularIncomeTotal, cur)}
+                            </span>
+                          </div>
+                        )}
+                        {br.incomeSources.debtRepaymentsInTotal > 0 && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted">🤝 Abonos recibidos</span>
+                            <span className="font-bold text-teal-700 dark:text-teal-300">
+                              +{formatMoney(br.incomeSources.debtRepaymentsInTotal, cur)}
+                            </span>
+                          </div>
+                        )}
+                        {br.incomeSources.loansReceivedTotal > 0 && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted">🏦 Préstamos recibidos</span>
+                            <span className="font-bold text-indigo-700 dark:text-indigo-300">
+                              +{formatMoney(br.incomeSources.loansReceivedTotal, cur)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Categories of real expenses (excluding loans granted) */}
+                  <div className="space-y-2.5 border-t border-app pt-3">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wide text-muted">
+                      ¿En qué se gastó? (sin préstamos)
+                    </h3>
+                    {br.realExpenseBreakdown.length === 0 ? (
+                      <p className="text-xs text-subtle">
+                        Aún no hay gastos reales en este periodo.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {br.realExpenseBreakdown.map((cat) => (
+                          <div key={cat.categoryId} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold truncate">
+                                {cat.emoji} {cat.name}{' '}
+                                <span className="font-normal text-subtle tabular-nums">
+                                  ({cat.percentOfTotal}%)
+                                </span>
+                              </span>
+                              <span className="text-xs font-bold tabular-nums text-rose-700 dark:text-rose-300 shrink-0">
+                                −{formatMoney(cat.total, cur)}
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all"
+                                style={{
+                                  width: `${Math.max(4, cat.percentOfTotal)}%`,
+                                  backgroundColor: cat.color,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </section>
 
-            {/* What adds (+) */}
-            <section className="app-card rounded-2xl p-4 space-y-3">
-              <h2 className="text-xs font-bold uppercase tracking-wide text-muted">
-                Lo que suma (+)
+            {/* Movements list with quick filters & readable 2-line titles */}
+            <section className="space-y-2.5">
+              <h2 className="text-xs font-semibold text-muted uppercase tracking-wide">
+                Movimientos de {formatMonthES(monthKey)}
               </h2>
-              {br.incomeBreakdown.length === 0 ? (
-                <p className="text-xs text-subtle py-2">
-                  Aún no hay ingresos registrados en este periodo.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {br.incomeBreakdown.map((cat) => (
-                    <div key={cat.categoryId} className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold flex items-center gap-1.5">
-                          <span>{cat.emoji}</span>
-                          {cat.name}
-                          <span className="text-[10px] font-normal text-subtle tabular-nums">
-                            ({cat.count} · {cat.percentOfTotal}%)
-                          </span>
-                        </span>
-                        <span className="text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
-                          +{formatMoney(cat.total, cur)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
 
-                  <div className="border-t border-app pt-2 space-y-1.5">
-                    {scopedIncomeTxs.slice(0, 5).map((tx) => (
-                      <div key={tx.id} className="flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-medium truncate">{tx.title}</p>
-                          <p className="text-[10px] text-subtle tabular-nums">
-                            {formatDateShortES(tx.date, today)}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
-                            +{formatMoney(tx.amount, cur)}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-0.5">
+                {(
+                  [
+                    { id: 'all', label: 'Todos' },
+                    { id: 'income', label: 'Ingresos' },
+                    { id: 'expense', label: 'Gastos' },
+                    { id: 'debt', label: 'Deudas' },
+                    { id: 'goal', label: 'Metas' },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setMovementFilter(chip.id)}
+                    className={`min-h-[36px] px-3 rounded-full border text-xs font-medium shrink-0 transition ${
+                      movementFilter === chip.id
+                        ? 'bg-accent-soft border-[var(--accent)] font-semibold'
+                        : 'border-app bg-[var(--card)] text-muted'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+                <span className="w-2 shrink-0" aria-hidden="true" />
+              </div>
+
+              {filteredMovements.length === 0 ? (
+                <div className="app-card rounded-2xl p-5 text-center text-xs text-subtle">
+                  {monthTransactions.length === 0
+                    ? 'Sin movimientos este mes todavía.'
+                    : 'No hay movimientos en este filtro.'}
+                </div>
+              ) : (
+                <div className="app-card rounded-2xl divide-y divide-[var(--border)] overflow-hidden">
+                  {filteredMovements.map((tx) => {
+                    const origin = classifyTransactionBadge(tx);
+                    const isIncome = tx.type === 'income';
+                    const isGoal = tx.type === 'goal_contribution';
+                    return (
+                      <div
+                        key={tx.id}
+                        data-testid="movement-row"
+                        onClick={() => openEditTxModal(tx)}
+                        className="px-3 py-3 flex items-start justify-between gap-2 cursor-pointer active:bg-[var(--surface-elevated)] transition"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <span className="w-9 h-9 rounded-xl bg-[var(--surface-elevated)] flex items-center justify-center text-base shrink-0 mt-0.5">
+                            {origin.emoji}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => openEditTxModal(tx)}
-                            aria-label={`Editar movimiento ${tx.title}`}
-                            className="w-10 h-10 rounded-xl flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="text-sm font-semibold leading-snug line-clamp-2 break-words">
+                              {tx.title}
+                            </p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${origin.badgeClass}`}
+                              >
+                                {origin.label}
+                              </span>
+                              <span className="text-[11px] text-subtle tabular-nums">
+                                {formatDateShortES(tx.date, today)}
+                                {tx.needsConfirmation ? ' · Auto' : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end shrink-0 gap-1">
+                          <span
+                            className={`text-sm font-bold tabular-nums whitespace-nowrap ${
+                              isIncome
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : isGoal
+                                  ? 'text-sky-700 dark:text-sky-300'
+                                  : 'text-[var(--text)]'
+                            }`}
                           >
-                            <Pencil className="w-4 h-4" />
-                          </button>
+                            {isIncome ? '+' : '−'}
+                            {formatMoney(tx.amount, cur)}
+                          </span>
+                          <div className="flex items-center -mr-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditTxModal(tx);
+                              }}
+                              aria-label={`Editar movimiento ${tx.title}`}
+                              className="w-9 h-9 rounded-xl flex items-center justify-center text-subtle hover:text-[var(--accent)] hover:bg-accent-soft transition"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteTransaction(tx.id);
+                              }}
+                              aria-label={`Eliminar movimiento ${tx.title}`}
+                              className="w-9 h-9 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 transition"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -935,38 +1085,34 @@ export const FinanceView: React.FC = () => {
         );
       })()}
 
-      {/* TAB: ME DEBEN */}
-      {subTab === 'me_deben' && <DebtsPanel direction="owed_to_me" />}
-
-      {/* TAB: YO DEBO */}
-      {subTab === 'yo_debo' && <DebtsPanel direction="i_owe" />}
-
-      {/* TAB 3: PAGOS & BÓVEDA */}
-      {subTab === 'pagos' && (
+      {/* ==================== TAB 2: GASTOS (Fijos | Variables | Comprobantes) ==================== */}
+      {subTab === 'gastos' && (
         <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowVault(false)}
-              className={`flex-1 min-h-[40px] rounded-xl border text-xs font-semibold transition ${
-                !showVault ? 'bg-accent-soft border-[var(--accent)]' : 'border-app text-muted bg-[var(--card)]'
-              }`}
-            >
-              Recibos ({monthBills.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowVault(true)}
-              className={`flex-1 min-h-[40px] rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition ${
-                showVault ? 'bg-accent-soft border-[var(--accent)]' : 'border-app text-muted bg-[var(--card)]'
-              }`}
-            >
-              <Archive className="w-3.5 h-3.5" />
-              Bóveda ({receiptsMeta.length})
-            </button>
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
+            {(
+              [
+                { id: 'fijos', label: `Fijos (${monthBills.length})` },
+                { id: 'variables', label: `Variables (${monthVariableExpenses.length})` },
+                { id: 'comprobantes', label: `Comprobantes` },
+              ] as const
+            ).map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setGastosSubTab(st.id)}
+                className={`min-h-[38px] px-1 rounded-xl text-[11px] font-semibold transition truncate ${
+                  gastosSubTab === st.id
+                    ? 'bg-[var(--card)] shadow-sm text-accent'
+                    : 'text-muted'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
           </div>
 
-          {!showVault ? (
+          {/* GASTOS FIJOS */}
+          {gastosSubTab === 'fijos' && (
             <>
               <div className="flex items-center gap-2">
                 <button
@@ -979,16 +1125,16 @@ export const FinanceView: React.FC = () => {
                     setFRecurring(true);
                     setBillModalOpen(true);
                   }}
-                  className="flex-1 min-h-[42px] rounded-xl bg-accent text-xs font-semibold flex items-center justify-center gap-1.5"
+                  className="flex-1 min-h-[44px] rounded-xl bg-accent text-xs font-semibold flex items-center justify-center gap-1.5"
                 >
                   <Plus className="w-4 h-4" />
-                  Nuevo recibo / deuda
+                  Nuevo gasto fijo
                 </button>
                 <button
                   type="button"
                   onClick={() => void generateRecurringBillsForMonth(monthKey)}
-                  title="Copiar recibos recurrentes del mes anterior"
-                  className="min-h-[42px] px-3 rounded-xl border border-app bg-[var(--card)] text-xs font-semibold text-muted inline-flex items-center gap-1.5 shrink-0"
+                  title="Copiar gastos fijos recurrentes del mes anterior"
+                  className="min-h-[44px] px-3 rounded-xl border border-app bg-[var(--card)] text-xs font-semibold text-muted inline-flex items-center gap-1.5 shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Recurrentes
@@ -996,8 +1142,8 @@ export const FinanceView: React.FC = () => {
               </div>
 
               {monthBills.length === 0 ? (
-                <div className="app-card rounded-2xl p-5 text-center text-xs text-subtle">
-                  No tienes recibos registrados en {formatMonthES(monthKey)}.
+                <div className="app-card rounded-2xl p-6 text-center text-xs text-subtle">
+                  No tienes gastos fijos registrados en {formatMonthES(monthKey)}.
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -1006,7 +1152,7 @@ export const FinanceView: React.FC = () => {
                     return (
                       <div key={bill.id} className="app-card rounded-2xl p-3.5 space-y-2.5">
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
@@ -1023,21 +1169,24 @@ export const FinanceView: React.FC = () => {
                                 </span>
                               )}
                             </div>
-                            <p className="text-sm font-semibold">{bill.title}</p>
+                            <p className="text-sm font-semibold leading-snug">{bill.title}</p>
                             <p className="text-[11px] text-subtle tabular-nums">
                               {isPaid
-                                ? `Pagado el ${formatDateShortES(bill.paidDate ?? bill.dueDate, today)}`
+                                ? formatPaidDateLabel(bill.paidDate ?? bill.dueDate, today)
                                 : `Vence: ${formatDateShortES(bill.dueDate, today)}`}
                             </p>
                           </div>
                           <div className="text-right shrink-0">
                             <p className="text-sm font-bold tabular-nums">
-                              {formatMoney(isPaid ? bill.paidAmount ?? bill.expectedAmount : bill.expectedAmount, cur)}
+                              {formatMoney(
+                                isPaid ? bill.paidAmount ?? bill.expectedAmount : bill.expectedAmount,
+                                cur
+                              )}
                             </p>
                             <button
                               type="button"
                               onClick={() => void deleteBill(bill.id)}
-                              aria-label={`Eliminar recibo ${bill.title}`}
+                              aria-label={`Eliminar gasto fijo ${bill.title}`}
                               className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 ml-auto"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -1051,24 +1200,24 @@ export const FinanceView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openPayModal(bill)}
-                                className="flex-1 min-h-[38px] rounded-xl bg-accent text-xs font-semibold flex items-center justify-center gap-1.5"
+                                className="flex-1 min-h-[40px] rounded-xl bg-accent text-xs font-semibold flex items-center justify-center gap-1.5"
                               >
-                                <Camera className="w-3.5 h-3.5" />
-                                Pagar y subir soporte
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Pagar y subir comprobante
                               </button>
                               <button
                                 type="button"
                                 onClick={() =>
                                   downloadIcsFile(
-                                    `recibo-${bill.title.toLowerCase().replace(/\s+/g, '-')}`,
+                                    `gasto-fijo-${bill.title.toLowerCase().replace(/\s+/g, '-')}`,
                                     buildBillReminderIcs(bill, formatMoney(bill.expectedAmount, cur))
                                   )
                                 }
                                 aria-label={`Agregar recordatorio nativo de ${bill.title}`}
-                                className="min-h-[38px] px-2.5 rounded-xl border border-app text-[11px] font-medium text-muted inline-flex items-center gap-1"
+                                className="min-h-[40px] px-2.5 rounded-xl border border-app text-[11px] font-medium text-muted inline-flex items-center gap-1"
                               >
                                 <CalendarPlus className="w-3.5 h-3.5" />
-                                Alerta .ics
+                                .ics
                               </button>
                             </>
                           ) : (
@@ -1077,7 +1226,7 @@ export const FinanceView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => void openReceipt(bill.receiptId!)}
-                                  className="flex-1 min-h-[38px] rounded-xl bg-accent-soft border text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                                  className="flex-1 min-h-[40px] rounded-xl bg-accent-soft border text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                                 >
                                   <Archive className="w-3.5 h-3.5 text-accent" />
                                   Ver comprobante
@@ -1086,7 +1235,7 @@ export const FinanceView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => void unpayBill(bill.id)}
-                                className="min-h-[38px] px-3 rounded-xl border border-app text-xs font-medium text-muted inline-flex items-center gap-1"
+                                className="min-h-[40px] px-3 rounded-xl border border-app text-xs font-medium text-muted inline-flex items-center gap-1"
                               >
                                 <RotateCcw className="w-3.5 h-3.5" />
                                 Revertir
@@ -1100,17 +1249,104 @@ export const FinanceView: React.FC = () => {
                 </div>
               )}
             </>
-          ) : (
-            /* Bóveda de Comprobantes */
+          )}
+
+          {/* GASTOS VARIABLES */}
+          {gastosSubTab === 'variables' && (
+            <div className="space-y-3">
+              <div className="app-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] text-subtle font-medium">Total variable del mes</p>
+                  <p className="text-lg font-bold tabular-nums">
+                    {formatMoney(monthVariableTotal, cur)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openTxModal('expense', 'variable')}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-accent text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Nuevo gasto variable
+                </button>
+              </div>
+
+              {monthVariableExpenses.length === 0 ? (
+                <div className="app-card rounded-2xl p-6 text-center text-xs text-subtle">
+                  Aún no tienes gastos variables en {formatMonthES(monthKey)}.
+                </div>
+              ) : (
+                <div className="app-card rounded-2xl divide-y divide-[var(--border)] overflow-hidden">
+                  {monthVariableExpenses.map((tx) => {
+                    const cat = activeProfile.expenseCategories.find((c) => c.id === tx.categoryId);
+                    return (
+                      <div
+                        key={tx.id}
+                        data-testid="variable-expense-row"
+                        onClick={() => openEditTxModal(tx)}
+                        className="px-3 py-3 flex items-start justify-between gap-2 cursor-pointer active:bg-[var(--surface-elevated)] transition"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <span className="w-9 h-9 rounded-xl bg-[var(--surface-elevated)] flex items-center justify-center text-base shrink-0 mt-0.5">
+                            {cat?.emoji ?? '🛍️'}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold leading-snug line-clamp-2 break-words">
+                              {tx.title}
+                            </p>
+                            <p className="text-[11px] text-subtle tabular-nums mt-0.5">
+                              {cat?.name ?? 'Otros'} · {formatDateShortES(tx.date, today)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-end shrink-0 gap-1">
+                          <span className="text-sm font-bold tabular-nums">
+                            −{formatMoney(tx.amount, cur)}
+                          </span>
+                          <div className="flex items-center -mr-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditTxModal(tx);
+                              }}
+                              aria-label={`Editar gasto ${tx.title}`}
+                              className="w-9 h-9 rounded-xl flex items-center justify-center text-subtle hover:text-[var(--accent)]"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteTransaction(tx.id);
+                              }}
+                              aria-label={`Eliminar gasto ${tx.title}`}
+                              className="w-9 h-9 rounded-xl flex items-center justify-center text-subtle hover:text-red-500"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* COMPROBANTES */}
+          {gastosSubTab === 'comprobantes' && (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <select
                   aria-label="Filtrar por servicio"
                   value={vaultServiceFilter}
                   onChange={(e) => setVaultServiceFilter(e.target.value)}
-                  className="min-h-[40px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs font-medium"
+                  className="min-h-[42px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs font-medium"
                 >
-                  <option value="all">Todos los servicios</option>
+                  <option value="all">Todos los gastos fijos</option>
                   {vaultServices.map((s) => (
                     <option key={s} value={s}>
                       {s}
@@ -1121,7 +1357,7 @@ export const FinanceView: React.FC = () => {
                   aria-label="Filtrar por mes"
                   value={vaultMonthFilter}
                   onChange={(e) => setVaultMonthFilter(e.target.value)}
-                  className="min-h-[40px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs font-medium"
+                  className="min-h-[42px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs font-medium"
                 >
                   <option value="all">Todos los meses</option>
                   {vaultMonths.map((m) => (
@@ -1134,52 +1370,64 @@ export const FinanceView: React.FC = () => {
 
               {filteredReceipts.length === 0 ? (
                 <div className="app-card rounded-2xl p-6 text-center text-xs text-subtle">
-                  Aún no hay comprobantes archivados con este filtro.
+                  Aún no hay comprobantes guardados con este filtro.
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2.5">
-                  {filteredReceipts.map((rcp) => (
-                    <div
-                      key={rcp.id}
-                      data-testid="vault-receipt-card"
-                      className="app-card rounded-2xl p-3 flex flex-col gap-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void openReceipt(rcp.id)}
-                        className="text-left flex-1 space-y-1"
+                  {filteredReceipts.map((rcp) => {
+                    const linkedBill = rcp.linkedBillId ? billById.get(rcp.linkedBillId) : undefined;
+                    const linkedTx = rcp.linkedTransactionId
+                      ? txById.get(rcp.linkedTransactionId)
+                      : undefined;
+                    const paymentDate =
+                      linkedBill?.paidDate ?? linkedTx?.date ?? rcp.createdAt.slice(0, 10);
+                    return (
+                      <div
+                        key={rcp.id}
+                        data-testid="vault-receipt-card"
+                        className="app-card rounded-2xl p-3 flex flex-col gap-2"
                       >
-                        <div className="w-10 h-10 rounded-xl bg-accent-soft border flex items-center justify-center">
-                          <Archive className="w-5 h-5 text-accent" />
-                        </div>
-                        <p className="text-xs font-bold leading-snug pt-1 truncate">
-                          {rcp.serviceName}
-                        </p>
-                        <p className="text-[11px] text-subtle">{formatMonthES(rcp.monthKey)}</p>
-                        <p className="text-[10px] text-subtle tabular-nums">
-                          {formatBytes(rcp.compressedSize)} · {rcp.width}×{rcp.height}
-                        </p>
-                      </button>
-                      <div className="flex items-center justify-between pt-1 border-t border-app">
-                        <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                          −
-                          {Math.max(
-                            0,
-                            Math.round((1 - rcp.compressedSize / Math.max(1, rcp.originalSize)) * 100)
-                          )}
-                          %
-                        </span>
                         <button
                           type="button"
-                          onClick={() => void deleteReceiptFromVault(rcp.id)}
-                          aria-label={`Eliminar comprobante ${rcp.serviceName}`}
-                          className="text-subtle hover:text-red-500"
+                          onClick={() => void openReceipt(rcp.id)}
+                          className="text-left flex-1 space-y-1"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <div className="w-10 h-10 rounded-xl bg-accent-soft border flex items-center justify-center">
+                            <Archive className="w-5 h-5 text-accent" />
+                          </div>
+                          <p className="text-xs font-bold leading-snug pt-1 line-clamp-2">
+                            {linkedBill?.title ?? rcp.serviceName}
+                          </p>
+                          <p className="text-[11px] text-subtle tabular-nums">
+                            {formatDateShortES(paymentDate, today)} · {formatMonthES(rcp.monthKey)}
+                          </p>
+                          <p className="text-[10px] text-subtle tabular-nums">
+                            {formatBytes(rcp.compressedSize)}
+                          </p>
                         </button>
+                        <div className="flex items-center justify-between pt-1 border-t border-app">
+                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                            −
+                            {Math.max(
+                              0,
+                              Math.round(
+                                (1 - rcp.compressedSize / Math.max(1, rcp.originalSize)) * 100
+                              )
+                            )}
+                            % peso
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void deleteReceiptFromVault(rcp.id)}
+                            aria-label={`Eliminar comprobante ${rcp.serviceName}`}
+                            className="w-8 h-8 -mr-1 rounded-lg flex items-center justify-center text-subtle hover:text-red-500"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1187,219 +1435,385 @@ export const FinanceView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: DESEOS */}
-      {subTab === 'deseos' && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-muted">
-              No resta de tu saldo hasta que marques <strong className="font-semibold">Ya lo compré</strong>.
-            </p>
+      {/* ==================== TAB 3: DEUDAS (Me deben | Yo debo) ==================== */}
+      {subTab === 'deudas' && (
+        <div className="space-y-4">
+          {/* Compact 3-figure Net Summary */}
+          <div className="app-card rounded-2xl p-3 grid grid-cols-3 gap-2 text-center">
+            <div className="min-w-0">
+              <span className="block text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 uppercase">
+                Me deben
+              </span>
+              <span className="block text-xs font-bold tabular-nums mt-0.5 truncate">
+                {formatMoney(owedToMeSummary.totalActiveAmount, cur)}
+              </span>
+            </div>
+            <div className="min-w-0 border-x border-app px-1">
+              <span className="block text-[10px] font-semibold text-rose-700 dark:text-rose-300 uppercase">
+                Yo debo
+              </span>
+              <span className="block text-xs font-bold tabular-nums mt-0.5 truncate">
+                {formatMoney(iOweSummary.totalActiveAmount, cur)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[10px] font-semibold text-muted uppercase">
+                Balance neto
+              </span>
+              <span
+                data-testid="debts-net-balance"
+                className={`block text-xs font-bold tabular-nums mt-0.5 truncate ${
+                  debtNet > 0
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : debtNet < 0
+                      ? 'text-rose-700 dark:text-rose-300'
+                      : ''
+                }`}
+              >
+                {debtNetPrefix}
+                {formatMoney(Math.abs(debtNet), cur)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
             <button
               type="button"
-              onClick={() => {
-                setFTitle('');
-                setFAmount('');
-                setFPriority('medium');
-                setFCat('otros_fin');
-                setWishModalOpen(true);
-              }}
-              className="min-h-[38px] px-3 rounded-xl bg-accent text-xs font-semibold flex items-center gap-1 shrink-0"
+              onClick={() => setDebtsSubTab('owed_to_me')}
+              className={`min-h-[38px] rounded-xl text-xs font-semibold transition ${
+                debtsSubTab === 'owed_to_me'
+                  ? 'bg-[var(--card)] shadow-sm text-accent'
+                  : 'text-muted'
+              }`}
             >
-              <Plus className="w-4 h-4" />
-              Deseo
+              Me deben ({owedToMeSummary.activeCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setDebtsSubTab('i_owe')}
+              className={`min-h-[38px] rounded-xl text-xs font-semibold transition ${
+                debtsSubTab === 'i_owe' ? 'bg-[var(--card)] shadow-sm text-accent' : 'text-muted'
+              }`}
+            >
+              Yo debo ({iOweSummary.activeCount})
             </button>
           </div>
 
-          {wishlist.length === 0 ? (
-            <div className="app-card rounded-2xl p-6 text-center text-xs text-subtle">
-              Tu lista de deseos está vacía.
+          <DebtsPanel direction={debtsSubTab} />
+        </div>
+      )}
+
+      {/* ==================== TAB 4: METAS (Metas de ahorro | Lista de deseos) ==================== */}
+      {subTab === 'metas' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[var(--surface-elevated)] border border-app">
+            <button
+              type="button"
+              onClick={() => setMetasSubTab('metas')}
+              className={`min-h-[38px] rounded-xl text-xs font-semibold transition ${
+                metasSubTab === 'metas' ? 'bg-[var(--card)] shadow-sm text-accent' : 'text-muted'
+              }`}
+            >
+              Metas de ahorro
+            </button>
+            <button
+              type="button"
+              onClick={() => setMetasSubTab('deseos')}
+              className={`min-h-[38px] rounded-xl text-xs font-semibold transition ${
+                metasSubTab === 'deseos' ? 'bg-[var(--card)] shadow-sm text-accent' : 'text-muted'
+              }`}
+            >
+              Lista de deseos
+            </button>
+          </div>
+
+          {metasSubTab === 'metas' ? (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs text-muted tabular-nums">
+                    Total apartado:{' '}
+                    <strong className="font-semibold text-[var(--text)]">
+                      {formatMoney(summary.totalGoalsSaved, cur)}
+                    </strong>
+                  </p>
+                  <p className="text-[11px] text-subtle">Se descuenta de tu saldo libre</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFTitle('');
+                    setFAmount('');
+                    setFDate('');
+                    setFEmoji('🛡️');
+                    setGoalModalOpen(true);
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-accent text-xs font-semibold flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Meta
+                </button>
+              </div>
+
+              {goals.length === 0 ? (
+                <div className="app-card rounded-2xl p-6 text-center text-xs text-subtle">
+                  Crea tu primera meta financiera para ver tu progreso visual.
+                </div>
+              ) : (
+                goals.map((g) => {
+                  const pct = Math.min(
+                    100,
+                    Math.round((g.savedAmount / Math.max(1, g.targetAmount)) * 100)
+                  );
+                  const done = g.savedAmount >= g.targetAmount;
+                  return (
+                    <div key={g.id} className="app-card rounded-2xl p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-10 h-10 rounded-xl bg-accent-soft border flex items-center justify-center text-xl shrink-0">
+                            {g.emoji}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold leading-snug">{g.title}</p>
+                            {g.targetDate && (
+                              <p className="text-[11px] text-subtle tabular-nums">
+                                Objetivo: {formatDateShortES(g.targetDate)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-sm font-bold text-accent tabular-nums">{pct}%</span>
+                          <button
+                            type="button"
+                            onClick={() => void deleteGoal(g.id)}
+                            aria-label={`Eliminar meta ${g.title}`}
+                            className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="h-2.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <div className="flex justify-between text-[11px] text-subtle tabular-nums">
+                          <span>{formatMoney(g.savedAmount, cur)}</span>
+                          <span>{formatMoney(g.targetAmount, cur)}</span>
+                        </div>
+                      </div>
+
+                      {!done ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContributingGoal(g);
+                            setFAmount('');
+                          }}
+                          className="w-full min-h-[40px] rounded-xl bg-accent-soft border text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <Target className="w-3.5 h-3.5 text-accent" />
+                          Abonar a esta meta
+                        </button>
+                      ) : (
+                        <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1">
+                          <CheckCircle2 className="w-4 h-4" />
+                          ¡Meta alcanzada!
+                        </p>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           ) : (
-            wishlist.map((item) => {
-              const purchased = item.status === 'purchased';
-              const affordable = !purchased && summary.freeBalance >= item.estimatedPrice;
-              return (
-                <div key={item.id} className="app-card rounded-2xl p-3.5 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-500/20 dark:text-fuchsia-200">
-                          <Heart className="w-3 h-3" />
-                          {purchased
-                            ? 'Comprado'
-                            : item.priority === 'high'
-                              ? 'Prioridad alta'
-                              : item.priority === 'medium'
-                                ? 'Media'
-                                : 'Baja'}
-                        </span>
-                        {!purchased && (
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                              affordable
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200'
-                                : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-700/40 dark:text-zinc-300'
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-muted">
+                  No resta de tu saldo hasta que marques{' '}
+                  <strong className="font-semibold">Ya lo compré</strong>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFTitle('');
+                    setFAmount('');
+                    setFPriority('medium');
+                    setFCat('otros_fin');
+                    setWishModalOpen(true);
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-accent text-xs font-semibold flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Deseo
+                </button>
+              </div>
+
+              {wishlist.length === 0 ? (
+                <div className="app-card rounded-2xl p-6 text-center text-xs text-subtle">
+                  Tu lista de deseos está vacía.
+                </div>
+              ) : (
+                wishlist.map((item) => {
+                  const purchased = item.status === 'purchased';
+                  const affordable = !purchased && summary.freeBalance >= item.estimatedPrice;
+                  return (
+                    <div key={item.id} className="app-card rounded-2xl p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-500/20 dark:text-fuchsia-200">
+                              <Heart className="w-3 h-3" />
+                              {purchased
+                                ? 'Comprado'
+                                : item.priority === 'high'
+                                  ? 'Prioridad alta'
+                                  : item.priority === 'medium'
+                                    ? 'Media'
+                                    : 'Baja'}
+                            </span>
+                            {!purchased && (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  affordable
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200'
+                                    : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-700/40 dark:text-zinc-300'
+                                }`}
+                              >
+                                {affordable ? 'Te alcanza este mes' : 'Ahorrar antes'}
+                              </span>
+                            )}
+                          </div>
+                          <p
+                            className={`text-sm font-semibold leading-snug ${
+                              purchased ? 'line-through text-subtle' : ''
                             }`}
                           >
-                            {affordable ? 'Te alcanza este mes' : 'Ahorrar antes'}
-                          </span>
-                        )}
-                      </div>
-                      <p className={`text-sm font-semibold ${purchased ? 'line-through text-subtle' : ''}`}>
-                        {item.title}
-                      </p>
-                      {item.notes && <p className="text-xs text-subtle mt-0.5">{item.notes}</p>}
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-bold tabular-nums">
-                        {formatMoney(purchased ? item.finalPrice ?? item.estimatedPrice : item.estimatedPrice, cur)}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void deleteWishlistItem(item.id)}
-                        aria-label={`Eliminar deseo ${item.title}`}
-                        className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 ml-auto"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {!purchased && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBuyingWish(item);
-                        setFAmount(String(item.estimatedPrice));
-                        setFDate(today);
-                      }}
-                      className="w-full min-h-[38px] rounded-xl bg-accent-soft border text-xs font-semibold flex items-center justify-center gap-1.5"
-                    >
-                      <ShoppingBag className="w-3.5 h-3.5 text-accent" />
-                      Ya lo compré
-                    </button>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
-
-      {/* TAB 4: METAS */}
-      {subTab === 'metas' && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-muted tabular-nums">
-              Total apartado:{' '}
-              <strong className="font-semibold text-[var(--text)]">
-                {formatMoney(summary.totalGoalsSaved, cur)}
-              </strong>
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setFTitle('');
-                setFAmount('');
-                setFDate('');
-                setFEmoji('🛡️');
-                setGoalModalOpen(true);
-              }}
-              className="min-h-[38px] px-3 rounded-xl bg-accent text-xs font-semibold flex items-center gap-1 shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              Meta
-            </button>
-          </div>
-
-          {goals.length === 0 ? (
-            <div className="app-card rounded-2xl p-6 text-center text-xs text-subtle">
-              Crea tu primera meta financiera para ver tu progreso visual.
-            </div>
-          ) : (
-            goals.map((g) => {
-              const pct = Math.min(100, Math.round((g.savedAmount / Math.max(1, g.targetAmount)) * 100));
-              const done = g.savedAmount >= g.targetAmount;
-              return (
-                <div key={g.id} className="app-card rounded-2xl p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-10 h-10 rounded-xl bg-accent-soft border flex items-center justify-center text-xl shrink-0">
-                        {g.emoji}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold truncate">{g.title}</p>
-                        {g.targetDate && (
-                          <p className="text-[11px] text-subtle tabular-nums">
-                            Objetivo: {formatDateShortES(g.targetDate)}
+                            {item.title}
                           </p>
-                        )}
+                          {item.notes && <p className="text-xs text-subtle mt-0.5">{item.notes}</p>}
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-sm font-bold tabular-nums">
+                            {formatMoney(
+                              purchased ? item.finalPrice ?? item.estimatedPrice : item.estimatedPrice,
+                              cur
+                            )}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void deleteWishlistItem(item.id)}
+                            aria-label={`Eliminar deseo ${item.title}`}
+                            className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500 ml-auto"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-sm font-bold text-accent tabular-nums">{pct}%</span>
-                      <button
-                        type="button"
-                        onClick={() => void deleteGoal(g.id)}
-                        aria-label={`Eliminar meta ${g.title}`}
-                        className="w-10 h-10 -mr-2 rounded-xl flex items-center justify-center text-subtle hover:text-red-500"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
 
-                  <div className="space-y-1">
-                    <div className="h-2.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[var(--accent)] transition-all"
-                        style={{ width: `${pct}%` }}
-                      />
+                      {!purchased && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBuyingWish(item);
+                            setFAmount(String(item.estimatedPrice));
+                            setFDate(today);
+                            setFWishRegisterExpense(true);
+                          }}
+                          className="w-full min-h-[40px] rounded-xl bg-accent-soft border text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5 text-accent" />
+                          Ya lo compré
+                        </button>
+                      )}
                     </div>
-                    <div className="flex justify-between text-[11px] text-subtle tabular-nums">
-                      <span>{formatMoney(g.savedAmount, cur)}</span>
-                      <span>{formatMoney(g.targetAmount, cur)}</span>
-                    </div>
-                  </div>
-
-                  {!done ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setContributingGoal(g);
-                        setFAmount('');
-                      }}
-                      className="w-full min-h-[38px] rounded-xl bg-accent-soft border text-xs font-semibold flex items-center justify-center gap-1.5"
-                    >
-                      <Target className="w-3.5 h-3.5 text-accent" />
-                      Abonar a esta meta
-                    </button>
-                  ) : (
-                    <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1">
-                      <CheckCircle2 className="w-4 h-4" />
-                      ¡Meta alcanzada!
-                    </p>
-                  )}
-                </div>
-              );
-            })
+                  );
+                })
+              )}
+            </div>
           )}
         </div>
       )}
 
-      {/* MODAL: Add Income / Expense */}
+      {/* ==================== MODALS ==================== */}
+
+      {/* MODAL: Add Income / Expense (with Fijo/Variable selector) */}
       {txModalType && (
-        <SheetModal
-          title={txModalType === 'income' ? 'Nuevo ingreso / sueldo' : 'Nuevo gasto'}
+        <BottomSheet
+          open
+          title={txModalType === 'income' ? 'Nuevo ingreso' : 'Nuevo gasto'}
           onClose={() => setTxModalType(null)}
+          footer={
+            <button
+              type="submit"
+              form="add-tx-form"
+              className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
+            >
+              {txModalType === 'income'
+                ? 'Guardar ingreso'
+                : fExpenseKind === 'fixed'
+                  ? 'Guardar gasto fijo'
+                  : 'Guardar gasto variable'}
+            </button>
+          }
         >
-          <form onSubmit={handleSaveTx} className="space-y-3.5">
+          <form id="add-tx-form" onSubmit={handleSaveTx} className="space-y-3.5">
+            {txModalType === 'expense' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFExpenseKind('variable');
+                    setFExpenseKindTouched(true);
+                  }}
+                  className={`min-h-[42px] rounded-xl border text-xs font-semibold transition ${
+                    fExpenseKind === 'variable'
+                      ? 'bg-accent-soft border-[var(--accent)]'
+                      : 'border-app text-muted'
+                  }`}
+                >
+                  Gasto variable
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFExpenseKind('fixed');
+                    setFExpenseKindTouched(true);
+                  }}
+                  className={`min-h-[42px] rounded-xl border text-xs font-semibold transition ${
+                    fExpenseKind === 'fixed'
+                      ? 'bg-accent-soft border-[var(--accent)]'
+                      : 'border-app text-muted'
+                  }`}
+                >
+                  Gasto fijo
+                </button>
+              </div>
+            )}
+
             <input
               type="text"
               required
               value={fTitle}
-              onChange={(e) => setFTitle(e.target.value)}
-              placeholder="Concepto"
+              onChange={(e) => {
+                const val = e.target.value;
+                setFTitle(val);
+                if (txModalType === 'expense' && !fExpenseKindTouched) {
+                  setFExpenseKind(detectLikelyFixedExpense(val) ? 'fixed' : 'variable');
+                }
+              }}
+              placeholder={
+                txModalType === 'income'
+                  ? 'Concepto (ej. Sueldo, extra)'
+                  : fExpenseKind === 'fixed'
+                    ? 'Ej. Agua, Netflix, Plan celular'
+                    : 'Ej. Salida, ropa, antojo'
+              }
               className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
             <input
@@ -1430,24 +1844,60 @@ export const FinanceView: React.FC = () => {
                 ))}
               </select>
             </div>
-            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
-              Guardar movimiento
-            </button>
+
+            {txModalType === 'expense' && fExpenseKind === 'fixed' && (
+              <div className="space-y-2 rounded-2xl border border-app bg-[var(--surface-elevated)]/60 p-3">
+                <label className="flex items-center justify-between text-xs font-medium cursor-pointer">
+                  <span>Repetir cada mes (recurrente)</span>
+                  <input
+                    type="checkbox"
+                    checked={fRecurring}
+                    onChange={(e) => setFRecurring(e.target.checked)}
+                    className="w-5 h-5 accent-[var(--accent)]"
+                  />
+                </label>
+                <label className="flex items-center justify-between text-xs font-medium cursor-pointer">
+                  <span>Ya lo pagué</span>
+                  <input
+                    type="checkbox"
+                    checked={fFixedAlreadyPaid}
+                    onChange={(e) => setFFixedAlreadyPaid(e.target.checked)}
+                    className="w-5 h-5 accent-[var(--accent)]"
+                  />
+                </label>
+              </div>
+            )}
           </form>
-        </SheetModal>
+        </BottomSheet>
       )}
 
       {/* MODAL: Edit Existing Movement */}
       {editingTx && (() => {
         const isLinked = Boolean(
-          editingTx.linkedBillId || editingTx.linkedGoalId || editingTx.linkedWishlistId
+          editingTx.linkedBillId ||
+            editingTx.linkedGoalId ||
+            editingTx.linkedWishlistId ||
+            editingTx.linkedDebtId
         );
         const parsedPreviewAmt = parseDecimalInput(fAmount);
         const hasValidPreview = Number.isFinite(parsedPreviewAmt) && parsedPreviewAmt > 0;
 
         return (
-          <SheetModal title="Editar movimiento" onClose={() => setEditingTx(null)}>
-            <form onSubmit={handleUpdateTx} className="space-y-3.5">
+          <BottomSheet
+            open
+            title="Editar movimiento"
+            onClose={() => setEditingTx(null)}
+            footer={
+              <button
+                type="submit"
+                form="edit-tx-form"
+                className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
+              >
+                Guardar cambios
+              </button>
+            }
+          >
+            <form id="edit-tx-form" onSubmit={handleUpdateTx} className="space-y-3.5">
               {!isLinked ? (
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -1476,10 +1926,12 @@ export const FinanceView: React.FC = () => {
               ) : (
                 <p className="text-[11px] px-3 py-2 rounded-xl bg-accent-soft border text-muted leading-snug">
                   {editingTx.linkedBillId
-                    ? 'Este gasto está vinculado a un recibo pagado. Si cambias el monto o la fecha, también se actualizará el recibo.'
+                    ? 'Este gasto está vinculado a un gasto fijo pagado. Si cambias el monto o la fecha, también se actualizará allí.'
                     : editingTx.linkedGoalId
                       ? 'Este movimiento es un abono a una meta. Al cambiar el monto se recalculará tu ahorro.'
-                      : 'Este gasto proviene de un deseo comprado. Al editarlo se actualizará su precio final.'}
+                      : editingTx.linkedDebtId
+                        ? 'Este movimiento está vinculado a un registro de Deudas. Si editas un abono, se actualizará también en la deuda.'
+                        : 'Este gasto proviene de un deseo comprado. Al editarlo se actualizará su precio final.'}
                 </p>
               )}
 
@@ -1491,7 +1943,7 @@ export const FinanceView: React.FC = () => {
                   value={fTitle}
                   onChange={(e) => setFTitle(e.target.value)}
                   placeholder="Concepto"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-sm focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
                 />
               </div>
 
@@ -1514,9 +1966,8 @@ export const FinanceView: React.FC = () => {
                   value={fAmount}
                   onChange={(e) => setFAmount(sanitizeDecimalInput(e.target.value))}
                   placeholder={`Monto (${cur})`}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base font-bold tabular-nums focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base font-bold tabular-nums"
                 />
-                {/* 1-tap zero fix helpers */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1542,7 +1993,7 @@ export const FinanceView: React.FC = () => {
                     type="date"
                     value={fDate}
                     onChange={(e) => setFDate(e.target.value)}
-                    className="w-full min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+                    className="w-full min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
                   />
                 </div>
                 <div>
@@ -1550,7 +2001,7 @@ export const FinanceView: React.FC = () => {
                   <select
                     value={fCat}
                     onChange={(e) => setFCat(e.target.value)}
-                    className="w-full min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs"
+                    className="w-full min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm"
                   >
                     {activeProfile.expenseCategories.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -1560,28 +2011,34 @@ export const FinanceView: React.FC = () => {
                   </select>
                 </div>
               </div>
-
-              <button
-                type="submit"
-                className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm"
-              >
-                Guardar cambios
-              </button>
             </form>
-          </SheetModal>
+          </BottomSheet>
         );
       })()}
 
-      {/* MODAL: Add Bill */}
+      {/* MODAL: Add Fixed Expense */}
       {billModalOpen && (
-        <SheetModal title="Nuevo recibo o deuda" onClose={() => setBillModalOpen(false)}>
-          <form onSubmit={handleSaveBill} className="space-y-3.5">
+        <BottomSheet
+          open
+          title="Nuevo gasto fijo"
+          onClose={() => setBillModalOpen(false)}
+          footer={
+            <button
+              type="submit"
+              form="add-bill-form"
+              className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
+            >
+              Guardar gasto fijo
+            </button>
+          }
+        >
+          <form id="add-bill-form" onSubmit={handleSaveBill} className="space-y-3.5">
             <input
               type="text"
               required
               value={fTitle}
               onChange={(e) => setFTitle(e.target.value)}
-              placeholder="Ej. Agua, Luz, Tarjeta"
+              placeholder="Ej. Agua, Luz, Gemini, Netflix"
               className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base"
             />
             <input
@@ -1598,12 +2055,12 @@ export const FinanceView: React.FC = () => {
                 type="date"
                 value={fDate}
                 onChange={(e) => setFDate(e.target.value)}
-                className="min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+                className="min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
               />
               <select
                 value={fCat}
                 onChange={(e) => setFCat(e.target.value)}
-                className="min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs"
+                className="min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm"
               >
                 {activeProfile.expenseCategories.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1612,7 +2069,7 @@ export const FinanceView: React.FC = () => {
                 ))}
               </select>
             </div>
-            <label className="flex items-center justify-between text-xs font-medium px-1">
+            <label className="flex items-center justify-between text-xs font-medium px-1 cursor-pointer">
               <span>Repetir cada mes (recurrente)</span>
               <input
                 type="checkbox"
@@ -1621,17 +2078,28 @@ export const FinanceView: React.FC = () => {
                 className="w-5 h-5 accent-[var(--accent)]"
               />
             </label>
-            <button type="submit" className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm">
-              Guardar obligación
-            </button>
           </form>
-        </SheetModal>
+        </BottomSheet>
       )}
 
-      {/* MODAL: Pay Bill + Compressed Receipt */}
+      {/* MODAL: Pay Fixed Expense + Dual Camera/Gallery Receipt Picker */}
       {payingBill && (
-        <SheetModal title={`Pagar: ${payingBill.title}`} onClose={() => setPayingBill(null)}>
-          <form onSubmit={handleConfirmPay} className="space-y-3.5">
+        <BottomSheet
+          open
+          title={`Pagar: ${payingBill.title}`}
+          onClose={() => setPayingBill(null)}
+          footer={
+            <button
+              type="submit"
+              form="pay-bill-form"
+              disabled={fSaving}
+              className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm disabled:opacity-60"
+            >
+              {fSaving ? 'Comprimiendo y guardando…' : 'Confirmar pago'}
+            </button>
+          }
+        >
+          <form id="pay-bill-form" onSubmit={handleConfirmPay} className="space-y-3.5">
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-muted mb-1">Monto pagado</label>
@@ -1650,48 +2118,33 @@ export const FinanceView: React.FC = () => {
                   type="date"
                   value={fDate}
                   onChange={(e) => setFDate(e.target.value)}
-                  className="w-full min-h-[44px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-xs tabular-nums"
+                  className="w-full min-h-[46px] px-2.5 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-muted mb-1.5">
-                Comprobante (foto o galería, se comprime automáticamente)
-              </label>
-              <label className="w-full min-h-[68px] rounded-2xl border-2 border-dashed border-app bg-[var(--card)] flex flex-col items-center justify-center gap-1 cursor-pointer hover:border-[var(--accent)] transition px-3 py-3">
-                <Camera className="w-5 h-5 text-accent" />
-                <span className="text-xs font-medium text-muted text-center">
-                  {fReceiptFile
-                    ? `${fReceiptFile.name} (${formatBytes(fReceiptFile.size)})`
-                    : 'Tomar foto o elegir imagen'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={(e) => setFReceiptFile(e.target.files?.[0] ?? null)}
-                  className="sr-only"
-                  data-testid="receipt-file-input"
-                />
-              </label>
-            </div>
-
-            <button
-              type="submit"
-              disabled={fSaving}
-              className="w-full min-h-[48px] rounded-2xl bg-accent font-semibold text-sm disabled:opacity-60"
-            >
-              {fSaving ? 'Comprimiendo y guardando…' : 'Confirmar pago'}
-            </button>
+            <ReceiptPicker file={fReceiptFile} onChange={setFReceiptFile} />
           </form>
-        </SheetModal>
+        </BottomSheet>
       )}
 
       {/* MODAL: Add Wishlist */}
       {wishModalOpen && (
-        <SheetModal title="Nuevo deseo o compra futura" onClose={() => setWishModalOpen(false)}>
-          <form onSubmit={handleSaveWish} className="space-y-3.5">
+        <BottomSheet
+          open
+          title="Nuevo deseo o compra futura"
+          onClose={() => setWishModalOpen(false)}
+          footer={
+            <button
+              type="submit"
+              form="add-wish-form"
+              className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
+            >
+              Guardar deseo
+            </button>
+          }
+        >
+          <form id="add-wish-form" onSubmit={handleSaveWish} className="space-y-3.5">
             <input
               type="text"
               required
@@ -1718,20 +2171,27 @@ export const FinanceView: React.FC = () => {
               <option value="medium">Prioridad media</option>
               <option value="low">Prioridad baja</option>
             </select>
-            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
-              Guardar deseo
-            </button>
           </form>
-        </SheetModal>
+        </BottomSheet>
       )}
 
       {/* MODAL: Buy Wishlist */}
       {buyingWish && (
-        <SheetModal title={`Ya lo compré: ${buyingWish.title}`} onClose={() => setBuyingWish(null)}>
-          <form onSubmit={handleBuyWish} className="space-y-3.5">
-            <p className="text-xs text-muted">
-              Al confirmar se registrará automáticamente como un gasto de este mes.
-            </p>
+        <BottomSheet
+          open
+          title={`Ya lo compré: ${buyingWish.title}`}
+          onClose={() => setBuyingWish(null)}
+          footer={
+            <button
+              type="submit"
+              form="buy-wish-form"
+              className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
+            >
+              {fWishRegisterExpense ? 'Registrar como gasto variable' : 'Marcar como comprado'}
+            </button>
+          }
+        >
+          <form id="buy-wish-form" onSubmit={handleBuyWish} className="space-y-3.5">
             <input
               type="text"
               inputMode="decimal"
@@ -1747,17 +2207,43 @@ export const FinanceView: React.FC = () => {
               onChange={(e) => setFDate(e.target.value)}
               className="w-full min-h-[46px] px-3 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
             />
-            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
-              Registrar gasto
-            </button>
+            <label className="flex items-start gap-2.5 rounded-2xl border border-app bg-[var(--surface-elevated)]/60 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fWishRegisterExpense}
+                onChange={(e) => setFWishRegisterExpense(e.target.checked)}
+                className="w-5 h-5 mt-0.5 accent-[var(--accent)] shrink-0"
+              />
+              <span className="text-xs leading-snug">
+                <strong className="font-semibold block">
+                  Registrar automáticamente como gasto variable de este mes
+                </strong>
+                <span className="text-subtle">
+                  Descuenta el monto de tu saldo libre y lo muestra en Gastos → Variables.
+                </span>
+              </span>
+            </label>
           </form>
-        </SheetModal>
+        </BottomSheet>
       )}
 
       {/* MODAL: Add Goal */}
       {goalModalOpen && (
-        <SheetModal title="Nueva meta financiera" onClose={() => setGoalModalOpen(false)}>
-          <form onSubmit={handleSaveGoal} className="space-y-3.5">
+        <BottomSheet
+          open
+          title="Nueva meta de ahorro"
+          onClose={() => setGoalModalOpen(false)}
+          footer={
+            <button
+              type="submit"
+              form="add-goal-form"
+              className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
+            >
+              Crear meta
+            </button>
+          }
+        >
+          <form id="add-goal-form" onSubmit={handleSaveGoal} className="space-y-3.5">
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
               {GOAL_EMOJIS.map((em) => (
                 <button
@@ -1800,20 +2286,30 @@ export const FinanceView: React.FC = () => {
                 className="w-full min-h-[46px] px-3 rounded-xl border border-app bg-[var(--card)] text-sm tabular-nums"
               />
             </div>
-            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
-              Crear meta
-            </button>
           </form>
-        </SheetModal>
+        </BottomSheet>
       )}
 
       {/* MODAL: Contribute Goal */}
       {contributingGoal && (
-        <SheetModal
+        <BottomSheet
+          open
           title={`Abonar a: ${contributingGoal.title}`}
           onClose={() => setContributingGoal(null)}
+          footer={
+            <button
+              type="submit"
+              form="contribute-goal-form"
+              className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm"
+            >
+              Confirmar abono
+            </button>
+          }
         >
-          <form onSubmit={handleContributeGoal} className="space-y-3.5">
+          <form id="contribute-goal-form" onSubmit={handleContributeGoal} className="space-y-3.5">
+            <p className="text-xs text-subtle">
+              Este abono se aparta en tu meta y se descuenta de tu saldo libre del mes.
+            </p>
             <input
               type="text"
               inputMode="decimal"
@@ -1823,75 +2319,13 @@ export const FinanceView: React.FC = () => {
               placeholder={`Monto a apartar (${cur})`}
               className="w-full min-h-[46px] px-3.5 rounded-xl border border-app bg-[var(--card)] text-base tabular-nums"
             />
-            <button type="submit" className="w-full min-h-[50px] rounded-2xl bg-accent font-semibold text-sm">
-              Confirmar abono
-            </button>
           </form>
-        </SheetModal>
+        </BottomSheet>
       )}
 
-      {/* LIGHTBOX: Receipt Preview */}
-      {lightbox && (
-        <div
-          className="fixed inset-0 z-[70] bg-black/85 flex items-center justify-center p-4 animate-fade-in"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeLightbox();
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Comprobante ${lightbox.meta.serviceName}`}
-            className="w-full max-w-[440px] bg-zinc-900 text-white rounded-3xl overflow-hidden flex flex-col max-h-[90dvh]"
-          >
-            <div className="px-4 py-3 flex items-center justify-between border-b border-white/10">
-              <div className="min-w-0">
-                <p className="text-sm font-bold truncate">{lightbox.meta.serviceName}</p>
-                <p className="text-[11px] text-zinc-300 tabular-nums">
-                  {formatMonthES(lightbox.meta.monthKey)} · {lightbox.meta.width}×
-                  {lightbox.meta.height} · {formatBytes(lightbox.meta.originalSize)} →{' '}
-                  {formatBytes(lightbox.meta.compressedSize)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeLightbox}
-                aria-label="Cerrar comprobante"
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-auto p-3 flex items-center justify-center bg-black">
-              <img
-                src={lightbox.url}
-                alt={`Comprobante de ${lightbox.meta.serviceName}`}
-                className="max-h-[65dvh] w-auto rounded-xl object-contain"
-              />
-            </div>
-            <div className="p-3 flex gap-2 border-t border-white/10">
-              <a
-                href={lightbox.url}
-                download={`comprobante-${lightbox.meta.serviceName.toLowerCase().replace(/\s+/g, '-')}-${lightbox.meta.monthKey}.jpg`}
-                className="flex-1 min-h-[44px] rounded-xl bg-white text-zinc-900 text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Download className="w-4 h-4" />
-                Descargar imagen
-              </a>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* LIGHTBOX: Receipt Preview rendered via Portal */}
+      {lightboxNode &&
+        (typeof document !== 'undefined' ? createPortal(lightboxNode, document.body) : lightboxNode)}
     </div>
   );
 };
-
-const SheetModal: React.FC<{
-  title: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}> = ({ title, onClose, children }) => (
-  <BottomSheet open title={title} onClose={onClose}>
-    {children}
-  </BottomSheet>
-);

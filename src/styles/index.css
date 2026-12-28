@@ -234,6 +234,12 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Always hide the floating quick-capture dock while any modal/sheet/lightbox is open */
+body.flujo-modal-open .flujo-quick-dock {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

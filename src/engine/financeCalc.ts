@@ -4,6 +4,104 @@ import type {
   FinanceTransaction,
   SavingsGoal,
 } from '../types/models';
+import { inferExpenseKind } from './migrations';
+
+export type TransactionOriginKind =
+  | 'income'
+  | 'debt_repayment_in'
+  | 'loan_received'
+  | 'fixed_expense'
+  | 'variable_expense'
+  | 'loan_granted'
+  | 'debt_payment_out'
+  | 'goal_contribution';
+
+export interface TransactionOriginBadge {
+  kind: TransactionOriginKind;
+  label: string;
+  emoji: string;
+  badgeClass: string;
+  filterGroup: 'income' | 'expense' | 'debt' | 'goal';
+}
+
+/**
+ * Classifies every transaction by its real financial meaning so loans granted
+ * or repayments received are never confused with real expenses or salaries.
+ */
+export function classifyTransactionBadge(tx: FinanceTransaction): TransactionOriginBadge {
+  if (tx.type === 'goal_contribution') {
+    return {
+      kind: 'goal_contribution',
+      label: 'Meta',
+      emoji: '🎯',
+      badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-200',
+      filterGroup: 'goal',
+    };
+  }
+  if (tx.type === 'income') {
+    if (tx.linkedDebtId && tx.linkedDebtPaymentId) {
+      return {
+        kind: 'debt_repayment_in',
+        label: 'Abono recibido',
+        emoji: '🤝',
+        badgeClass: 'bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-200',
+        filterGroup: 'debt',
+      };
+    }
+    if (tx.linkedDebtId && !tx.linkedDebtPaymentId) {
+      return {
+        kind: 'loan_received',
+        label: 'Préstamo recibido',
+        emoji: '🏦',
+        badgeClass: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200',
+        filterGroup: 'debt',
+      };
+    }
+    return {
+      kind: 'income',
+      label: 'Sueldo / Ingreso',
+      emoji: '💰',
+      badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200',
+      filterGroup: 'income',
+    };
+  }
+
+  // expense
+  if (tx.linkedDebtId && !tx.linkedDebtPaymentId) {
+    return {
+      kind: 'loan_granted',
+      label: 'Préstamo otorgado',
+      emoji: '📤',
+      badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200',
+      filterGroup: 'debt',
+    };
+  }
+  if (tx.linkedDebtId && tx.linkedDebtPaymentId) {
+    return {
+      kind: 'debt_payment_out',
+      label: 'Abono a deuda',
+      emoji: '💳',
+      badgeClass: 'bg-orange-100 text-orange-800 dark:bg-orange-500/20 dark:text-orange-200',
+      filterGroup: 'debt',
+    };
+  }
+  if (inferExpenseKind(tx) === 'fixed') {
+    return {
+      kind: 'fixed_expense',
+      label: 'Gasto fijo',
+      emoji: '📌',
+      badgeClass: 'bg-violet-100 text-violet-800 dark:bg-violet-500/20 dark:text-violet-200',
+      filterGroup: 'expense',
+    };
+  }
+  return {
+    kind: 'variable_expense',
+    label: 'Gasto variable',
+    emoji: '🛍️',
+    badgeClass: 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200',
+    filterGroup: 'expense',
+  };
+}
 
 export interface MonthlyFinanceSummary {
   monthKey: string;
@@ -33,13 +131,32 @@ export interface CategorySpendBreakdown {
   percentOfTotal: number;
 }
 
+export interface IncomeSourceSummary {
+  regularIncomeTotal: number;
+  regularIncomeCount: number;
+  debtRepaymentsInTotal: number;
+  debtRepaymentsInCount: number;
+  loansReceivedTotal: number;
+  loansReceivedCount: number;
+}
+
 export interface FinanceBalanceReport {
   scope: 'month' | 'all';
   monthKey: string;
   totalPlus: number;
   incomeCount: number;
+  incomeSources: IncomeSourceSummary;
   expensesPaid: number;
   expensesCount: number;
+  fixedExpensesPaid: number;
+  fixedExpensesCount: number;
+  variableExpensesPaid: number;
+  variableExpensesCount: number;
+  realExpensesPaid: number;
+  loansGrantedTotal: number;
+  loansGrantedCount: number;
+  debtPaymentsOutTotal: number;
+  debtPaymentsOutCount: number;
   goalContributions: number;
   goalsCount: number;
   pendingBills: number;
@@ -55,6 +172,7 @@ export interface FinanceBalanceReport {
   savingsRatePct: number;
   status: 'positive' | 'tight' | 'deficit';
   expenseBreakdown: CategorySpendBreakdown[];
+  realExpenseBreakdown: CategorySpendBreakdown[];
   incomeBreakdown: CategorySpendBreakdown[];
 }
 
@@ -173,23 +291,68 @@ export function computeFinanceBalance(
 
   const incomeTxs: FinanceTransaction[] = [];
   const expenseTxs: FinanceTransaction[] = [];
+  const realExpenseTxs: FinanceTransaction[] = [];
   let totalPlus = 0;
   let expensesPaid = 0;
+  let fixedExpensesPaid = 0;
+  let fixedExpensesCount = 0;
+  let variableExpensesPaid = 0;
+  let variableExpensesCount = 0;
+  let loansGrantedTotal = 0;
+  let loansGrantedCount = 0;
+  let debtPaymentsOutTotal = 0;
+  let debtPaymentsOutCount = 0;
   let goalContributions = 0;
   let goalsCount = 0;
+
+  const incomeSources: IncomeSourceSummary = {
+    regularIncomeTotal: 0,
+    regularIncomeCount: 0,
+    debtRepaymentsInTotal: 0,
+    debtRepaymentsInCount: 0,
+    loansReceivedTotal: 0,
+    loansReceivedCount: 0,
+  };
 
   for (const tx of scopedTxs) {
     if (tx.type === 'income') {
       totalPlus += tx.amount;
       incomeTxs.push(tx);
+      if (tx.linkedDebtId && tx.linkedDebtPaymentId) {
+        incomeSources.debtRepaymentsInTotal += tx.amount;
+        incomeSources.debtRepaymentsInCount += 1;
+      } else if (tx.linkedDebtId && !tx.linkedDebtPaymentId) {
+        incomeSources.loansReceivedTotal += tx.amount;
+        incomeSources.loansReceivedCount += 1;
+      } else {
+        incomeSources.regularIncomeTotal += tx.amount;
+        incomeSources.regularIncomeCount += 1;
+      }
     } else if (tx.type === 'expense') {
       expensesPaid += tx.amount;
       expenseTxs.push(tx);
+      if (tx.linkedDebtId && !tx.linkedDebtPaymentId) {
+        loansGrantedTotal += tx.amount;
+        loansGrantedCount += 1;
+      } else if (tx.linkedDebtId && tx.linkedDebtPaymentId) {
+        debtPaymentsOutTotal += tx.amount;
+        debtPaymentsOutCount += 1;
+      } else if (inferExpenseKind(tx) === 'fixed') {
+        fixedExpensesPaid += tx.amount;
+        fixedExpensesCount += 1;
+        realExpenseTxs.push(tx);
+      } else {
+        variableExpensesPaid += tx.amount;
+        variableExpensesCount += 1;
+        realExpenseTxs.push(tx);
+      }
     } else if (tx.type === 'goal_contribution') {
       goalContributions += tx.amount;
       goalsCount += 1;
     }
   }
+
+  const realExpensesPaid = fixedExpensesPaid + variableExpensesPaid;
 
   let pendingBills = 0;
   let pendingBillsCount = 0;
@@ -220,8 +383,18 @@ export function computeFinanceBalance(
     monthKey,
     totalPlus,
     incomeCount: incomeTxs.length,
+    incomeSources,
     expensesPaid,
     expensesCount: expenseTxs.length,
+    fixedExpensesPaid,
+    fixedExpensesCount,
+    variableExpensesPaid,
+    variableExpensesCount,
+    realExpensesPaid,
+    loansGrantedTotal,
+    loansGrantedCount,
+    debtPaymentsOutTotal,
+    debtPaymentsOutCount,
     goalContributions,
     goalsCount,
     pendingBills,
@@ -235,6 +408,14 @@ export function computeFinanceBalance(
     expenseBreakdown: buildCategoryBreakdown(
       expenseTxs,
       expensesPaid,
+      expenseCategories,
+      'Otros',
+      '📦',
+      '#64748B'
+    ),
+    realExpenseBreakdown: buildCategoryBreakdown(
+      realExpenseTxs,
+      realExpensesPaid,
       expenseCategories,
       'Otros',
       '📦',

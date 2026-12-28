@@ -124,15 +124,18 @@ export const AppShell: React.FC = () => {
           </div>
         </header>
 
-        {/* Main Scrollable Content */}
-        <main className="flex-1 px-4 pt-4 pb-36">
+        {/* Main Scrollable Content — generous bottom padding so last card clears the floating dock */}
+        <main
+          className="flex-1 px-4 pt-4"
+          style={{ paddingBottom: 'calc(11.5rem + env(safe-area-inset-bottom, 0px))' }}
+        >
           {activeTab === 'tasks' && <TasksView />}
           {activeTab === 'finance' && <FinanceView />}
           {activeTab === 'calendar' && <CalendarView />}
         </main>
 
         {/* Docked Bandeja Rápida bar + Bottom 3-tab Navigation */}
-        <div className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] z-30 safe-bottom pointer-events-none">
+        <div className="flujo-quick-dock fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] z-20 safe-bottom pointer-events-none">
           {/* Quick Capture Dock Pill */}
           <div className="px-4 pb-2.5 pointer-events-auto">
             <button

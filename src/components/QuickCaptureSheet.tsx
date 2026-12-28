@@ -35,14 +35,14 @@ export const MODULE_META: Record<
     badgeClass: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200',
   },
   bill: {
-    label: 'Recibo / Pago',
-    short: 'Recibo',
+    label: 'Gasto fijo',
+    short: 'G. fijo',
     icon: Receipt,
     badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200',
   },
   expense: {
-    label: 'Gasto hecho',
-    short: 'Gasto',
+    label: 'Gasto variable',
+    short: 'G. variable',
     icon: TrendingDown,
     badgeClass: 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200',
   },

@@ -15,6 +15,7 @@ import type {
 } from '../types/models';
 import { decryptBackup, encryptBackup } from '../utils/crypto';
 import { blobToDataUrl, dataUrlToBlob } from '../utils/imageCompression';
+import { migrateProfileData } from '../engine/migrations';
 
 const DB_NAME = 'flujo_db';
 const DB_VERSION = 2;
@@ -355,12 +356,17 @@ export async function importProfileBackup(
     ? `prof-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     : backup.profile.id;
 
-  const targetProfile: Profile = idCollision
+  const rawProfile: Profile = idCollision
     ? { ...backup.profile, id: targetProfileId, name: `${backup.profile.name} (Importado)` }
     : backup.profile;
 
   const reid = <T extends { profileId: string }>(arr: T[]): T[] =>
     (arr || []).map((item) => ({ ...item, profileId: targetProfileId }));
+
+  const migrated = migrateProfileData(rawProfile, {
+    transactions: reid(backup.transactions),
+  });
+  const targetProfile = migrated.profile;
 
   const receiptRecords: ReceiptRecord[] = (backup.receipts || []).map((r) => {
     const { dataUrl, ...meta } = r;
@@ -374,7 +380,7 @@ export async function importProfileBackup(
   await putProfile(targetProfile);
   await Promise.all([
     putManyRecords('tasks', reid(backup.tasks)),
-    putManyRecords('transactions', reid(backup.transactions)),
+    putManyRecords('transactions', migrated.transactions),
     putManyRecords('bills', reid(backup.bills)),
     putManyRecords('receipts', receiptRecords),
     putManyRecords('wishlist', reid(backup.wishlist)),

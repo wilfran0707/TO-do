@@ -14,9 +14,12 @@ import type {
   DebtDirection,
   DebtPayment,
   DebtRecord,
+  ExpenseKind,
   FinanceSubTab,
   FinanceTransaction,
+  GastosSubTab,
   MainTab,
+  MetasSubTab,
   NotificationPrefs,
   ParsedCaptureItem,
   PriorityLevel,
@@ -32,6 +35,7 @@ import type {
   WishlistItem,
 } from '../types/models';
 import { computeDebtMetrics } from '../engine/debtsEngine';
+import { migrateProfileData } from '../engine/migrations';
 import {
   buildDueReminderAlerts,
   buildUpcomingScheduledAlerts,
@@ -95,7 +99,16 @@ interface AppContextValue {
   setActiveTab: (tab: MainTab) => void;
   financeSubTab: FinanceSubTab;
   setFinanceSubTab: (tab: FinanceSubTab) => void;
-  openFinanceSubTab: (tab: FinanceSubTab) => void;
+  gastosSubTab: GastosSubTab;
+  setGastosSubTab: (tab: GastosSubTab) => void;
+  debtsSubTab: DebtDirection;
+  setDebtsSubTab: (tab: DebtDirection) => void;
+  metasSubTab: MetasSubTab;
+  setMetasSubTab: (tab: MetasSubTab) => void;
+  openFinanceSection: (
+    tab: FinanceSubTab,
+    opts?: { gastos?: GastosSubTab; debt?: DebtDirection; metas?: MetasSubTab }
+  ) => void;
   quickCaptureOpen: boolean;
   setQuickCaptureOpen: (open: boolean) => void;
   reviewOpen: boolean;
@@ -165,6 +178,7 @@ interface AppContextValue {
   // Finance
   addTransaction: (data: {
     type: Exclude<TransactionType, 'goal_contribution'>;
+    expenseKind?: ExpenseKind;
     title: string;
     amount: number;
     date: string;
@@ -188,6 +202,7 @@ interface AppContextValue {
     dueDate: string;
     recurring: boolean;
     notes?: string;
+    alreadyPaid?: boolean;
   }) => Promise<void>;
   deleteBill: (billId: string) => Promise<void>;
   payBill: (
@@ -207,7 +222,12 @@ interface AppContextValue {
     categoryId: string;
     notes?: string;
   }) => Promise<void>;
-  markWishlistPurchased: (id: string, finalPrice: number, date?: string) => Promise<void>;
+  markWishlistPurchased: (
+    id: string,
+    finalPrice: number,
+    date?: string,
+    registerAsExpense?: boolean
+  ) => Promise<void>;
   deleteWishlistItem: (id: string) => Promise<void>;
 
   // Goals
@@ -309,10 +329,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [activeTab, setActiveTab] = useState<MainTab>('tasks');
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumen');
-  const openFinanceSubTab = useCallback((tab: FinanceSubTab) => {
-    setFinanceSubTab(tab);
-    setActiveTab('finance');
-  }, []);
+  const [gastosSubTab, setGastosSubTab] = useState<GastosSubTab>('fijos');
+  const [debtsSubTab, setDebtsSubTab] = useState<DebtDirection>('owed_to_me');
+  const [metasSubTab, setMetasSubTab] = useState<MetasSubTab>('metas');
+  const openFinanceSection = useCallback(
+    (
+      tab: FinanceSubTab,
+      opts?: { gastos?: GastosSubTab; debt?: DebtDirection; metas?: MetasSubTab }
+    ) => {
+      if (opts?.gastos) setGastosSubTab(opts.gastos);
+      if (opts?.debt) setDebtsSubTab(opts.debt);
+      if (opts?.metas) setMetasSubTab(opts.metas);
+      setFinanceSubTab(tab);
+      setActiveTab('finance');
+    },
+    []
+  );
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -368,20 +400,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const loadIntoState = useCallback(async (profile: Profile) => {
     const bundle = await loadProfileBundle(profile.id);
+    const migrated = migrateProfileData(profile, bundle);
+    if (migrated.changed) {
+      const writes: Promise<unknown>[] = [];
+      if (migrated.profileChanged) writes.push(putProfile(migrated.profile));
+      if (migrated.updatedTransactions.length > 0) {
+        writes.push(putManyRecords('transactions', migrated.updatedTransactions));
+      }
+      await Promise.all(writes);
+      if (migrated.profileChanged) {
+        setProfiles((prev) =>
+          prev.map((p) => (p.id === migrated.profile.id ? migrated.profile : p))
+        );
+      }
+    }
+
     setTasks(bundle.tasks);
-    setTransactions(bundle.transactions);
+    setTransactions(migrated.transactions);
     setBills(bundle.bills);
     setReceiptsMeta(bundle.receiptsMeta);
     setWishlist(bundle.wishlist);
     setGoals(bundle.goals);
     setEvents(bundle.events);
     setDebts(bundle.debts ?? []);
-    setActiveProfile(profile);
-    setActiveTab(getStartTab(profile));
-    if (profile.startScreen === 'inbox') {
+    setActiveProfile(migrated.profile);
+    setActiveTab(getStartTab(migrated.profile));
+    if (migrated.profile.startScreen === 'inbox') {
       setQuickCaptureOpen(true);
     }
-    await setMeta('activeProfileId', profile.id);
+    await setMeta('activeProfileId', migrated.profile.id);
   }, []);
 
   const clearEntityState = useCallback(() => {
@@ -922,6 +969,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: makeId('tx'),
             profileId: pid,
             type: item.module,
+            expenseKind: item.module === 'expense' ? 'variable' : undefined,
             title: item.title,
             amount: item.amount ?? 0,
             date: item.date,
@@ -1079,7 +1127,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: b.id,
           module: 'bill',
           title: b.title,
-          subtitle: 'Finanzas · Recibo o pago',
+          subtitle: 'Finanzas · Gasto fijo',
           date: b.dueDate,
           amount: b.expectedAmount,
           categoryId: b.categoryId,
@@ -1093,7 +1141,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: tx.id,
           module: tx.type,
           title: tx.title,
-          subtitle: tx.type === 'income' ? 'Finanzas · Ingreso' : 'Finanzas · Gasto',
+          subtitle: tx.type === 'income' ? 'Finanzas · Ingreso' : 'Finanzas · Gasto variable',
           date: tx.date,
           amount: tx.amount,
           categoryId: tx.categoryId,
@@ -1357,6 +1405,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addTransaction = useCallback(
     async (data: {
       type: Exclude<TransactionType, 'goal_contribution'>;
+      expenseKind?: ExpenseKind;
       title: string;
       amount: number;
       date: string;
@@ -1367,6 +1416,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: makeId('tx'),
         profileId: activeProfile.id,
         type: data.type,
+        expenseKind:
+          data.type === 'expense' ? data.expenseKind ?? 'variable' : undefined,
         title: data.title.trim(),
         amount: data.amount,
         date: data.date,
@@ -1377,7 +1428,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       await putRecord('transactions', tx);
       setTransactions((prev) => [tx, ...prev]);
-      showToast(data.type === 'income' ? 'Ingreso registrado' : 'Gasto registrado', 'success');
+      showToast(
+        data.type === 'income'
+          ? 'Ingreso registrado'
+          : tx.expenseKind === 'fixed'
+            ? 'Gasto fijo registrado'
+            : 'Gasto variable registrado',
+        'success'
+      );
     },
     [activeProfile, showToast]
   );
@@ -1560,45 +1618,80 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dueDate: string;
       recurring: boolean;
       notes?: string;
+      alreadyPaid?: boolean;
     }) => {
       if (!activeProfile) return;
       const now = new Date().toISOString();
+      const billId = makeId('bill');
+      const shouldCreatePaidTx = Boolean(data.alreadyPaid && data.expectedAmount > 0);
+      const txId = shouldCreatePaidTx ? makeId('tx') : undefined;
+
       const bill: BillItem = {
-        id: makeId('bill'),
+        id: billId,
         profileId: activeProfile.id,
         title: data.title.trim(),
         categoryId: data.categoryId,
         expectedAmount: data.expectedAmount,
         dueDate: data.dueDate,
         monthKey: monthKeyFromISO(data.dueDate),
-        status: 'pending',
+        status: shouldCreatePaidTx ? 'paid' : 'pending',
         recurring: data.recurring,
+        paidAmount: shouldCreatePaidTx ? data.expectedAmount : undefined,
+        paidDate: shouldCreatePaidTx ? data.dueDate : undefined,
+        linkedTransactionId: txId,
         notes: data.notes?.trim() || undefined,
         needsConfirmation: false,
         createdAt: now,
         updatedAt: now,
       };
-      await putRecord('bills', bill);
-      setBills((prev) => [bill, ...prev]);
-      showToast('Recibo o pago programado', 'success');
 
-      const prefs = getEffectiveNotificationPrefs(activeProfile);
-      if (prefs.ntfyTopic) {
-        const billAlerts = buildUpcomingScheduledAlerts(
-          { ...prefs, enabled: true, notifyBillsDue: true },
-          [],
-          [bill],
-          [],
-          new Date(),
-          activeProfile.currency
-        );
-        for (const alert of billAlerts) {
-          void sendNtfyPush(prefs.ntfyTopic, {
-            title: alert.title,
-            body: alert.body,
-            atUnixSeconds: Math.floor(alert.triggerAt / 1000),
-            clickUrl: window.location.href,
-          });
+      const writes: Promise<unknown>[] = [putRecord('bills', bill)];
+      let createdTx: FinanceTransaction | undefined;
+      if (shouldCreatePaidTx && txId) {
+        createdTx = {
+          id: txId,
+          profileId: activeProfile.id,
+          type: 'expense',
+          expenseKind: 'fixed',
+          title: `Pago gasto fijo: ${bill.title}`,
+          amount: data.expectedAmount,
+          date: data.dueDate,
+          monthKey: bill.monthKey,
+          categoryId: bill.categoryId,
+          linkedBillId: bill.id,
+          needsConfirmation: false,
+          createdAt: now,
+        };
+        writes.push(putRecord('transactions', createdTx));
+      }
+
+      await Promise.all(writes);
+      setBills((prev) => [bill, ...prev]);
+      if (createdTx) setTransactions((prev) => [createdTx!, ...prev]);
+      showToast(
+        shouldCreatePaidTx ? 'Gasto fijo registrado como pagado' : 'Gasto fijo programado',
+        'success'
+      );
+
+      if (!shouldCreatePaidTx) {
+        const prefs = getEffectiveNotificationPrefs(activeProfile);
+        if (prefs.ntfyTopic) {
+          const billAlerts = buildUpcomingScheduledAlerts(
+            { ...prefs, enabled: true, notifyBillsDue: true },
+            [],
+            [bill],
+            [],
+            new Date(),
+            activeProfile.currency
+          );
+          for (const alert of billAlerts) {
+            void sendNtfyPush(prefs.ntfyTopic, {
+              title: alert.title,
+              body: alert.body,
+              atUnixSeconds: Math.floor(alert.triggerAt / 1000),
+              clickUrl: window.location.href,
+            });
+          }
         }
       }
     },
@@ -1614,7 +1707,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await deleteRecord('transactions', target.linkedTransactionId);
         setTransactions((prev) => prev.filter((t) => t.id !== target.linkedTransactionId));
       }
-      showToast('Obligación eliminada');
+      showToast('Gasto fijo eliminado');
     },
     [bills, showToast]
   );
@@ -1658,7 +1751,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: txId,
         profileId: activeProfile.id,
         type: 'expense',
-        title: `Pago recibo: ${bill.title}`,
+        expenseKind: 'fixed',
+        title: `Pago gasto fijo: ${bill.title}`,
         amount: opts.amount,
         date: opts.date,
         monthKey: bill.monthKey,
@@ -1686,7 +1780,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       showToast(
         receiptRecord
-          ? `Pagado y comprobante archivado en Bóveda`
+          ? `Pagado y comprobante guardado`
           : `${bill.title} marcado como pagado`,
         'success'
       );
@@ -1760,9 +1854,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (toCreate.length > 0) {
         await putManyRecords('bills', toCreate);
         setBills((prev) => [...toCreate, ...prev]);
-        showToast(`${toCreate.length} recibos recurrentes creados`, 'success');
+        showToast(`${toCreate.length} gastos fijos recurrentes creados`, 'success');
       } else {
-        showToast('No hay recibos recurrentes nuevos para generar');
+        showToast('No hay gastos fijos recurrentes nuevos para generar');
       }
       return toCreate.length;
     },
@@ -1792,7 +1886,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setBills((prev) =>
         prev.map((b) => (b.receiptId === receiptId ? { ...b, receiptId: undefined } : b))
       );
-      showToast('Comprobante eliminado de la bóveda');
+      showToast('Comprobante eliminado');
     },
     [bills, showToast]
   );
@@ -1827,26 +1921,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const markWishlistPurchased = useCallback(
-    async (id: string, finalPrice: number, date?: string) => {
+    async (
+      id: string,
+      finalPrice: number,
+      date?: string,
+      registerAsExpense: boolean = true
+    ) => {
       if (!activeProfile) return;
       const item = wishlist.find((w) => w.id === id);
       if (!item) return;
 
       const buyDate = date ?? todayISO();
-      const txId = makeId('tx');
-      const tx: FinanceTransaction = {
-        id: txId,
-        profileId: activeProfile.id,
-        type: 'expense',
-        title: `Compra: ${item.title}`,
-        amount: finalPrice,
-        date: buyDate,
-        monthKey: monthKeyFromISO(buyDate),
-        categoryId: item.categoryId,
-        linkedWishlistId: item.id,
-        needsConfirmation: false,
-        createdAt: new Date().toISOString(),
-      };
+      const txId = registerAsExpense ? makeId('tx') : undefined;
+      const tx: FinanceTransaction | undefined = registerAsExpense && txId
+        ? {
+            id: txId,
+            profileId: activeProfile.id,
+            type: 'expense',
+            expenseKind: 'variable',
+            title: `Compra: ${item.title}`,
+            amount: finalPrice,
+            date: buyDate,
+            monthKey: monthKeyFromISO(buyDate),
+            categoryId: item.categoryId,
+            linkedWishlistId: item.id,
+            needsConfirmation: false,
+            createdAt: new Date().toISOString(),
+          }
+        : undefined;
 
       const updated: WishlistItem = {
         ...item,
@@ -1857,10 +1959,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         needsConfirmation: false,
       };
 
-      await Promise.all([putRecord('transactions', tx), putRecord('wishlist', updated)]);
-      setTransactions((prev) => [tx, ...prev]);
+      const writes: Promise<unknown>[] = [putRecord('wishlist', updated)];
+      if (tx) writes.push(putRecord('transactions', tx));
+      await Promise.all(writes);
+      if (tx) setTransactions((prev) => [tx, ...prev]);
       setWishlist((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
-      showToast('Compra registrada como gasto', 'success');
+      showToast(
+        registerAsExpense
+          ? 'Compra registrada como gasto variable'
+          : 'Deseo marcado como comprado',
+        'success'
+      );
     },
     [activeProfile, showToast, wishlist]
   );
@@ -2340,7 +2449,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveTab,
       financeSubTab,
       setFinanceSubTab,
-      openFinanceSubTab,
+      gastosSubTab,
+      setGastosSubTab,
+      debtsSubTab,
+      setDebtsSubTab,
+      metasSubTab,
+      setMetasSubTab,
+      openFinanceSection,
       quickCaptureOpen,
       setQuickCaptureOpen,
       reviewOpen,
@@ -2445,10 +2560,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deleteTransaction,
       deleteUnconfirmedItem,
       deleteWishlistItem,
+      debtsSubTab,
       dismissToast,
       enableNotifications,
       events,
       financeSubTab,
+      gastosSubTab,
       generateRecurringBillsForMonth,
       getReceiptBlobUrl,
       goals,
@@ -2460,8 +2577,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lockedProfile,
       markDebtPaid,
       markWishlistPurchased,
+      metasSubTab,
       notificationPermission,
-      openFinanceSubTab,
+      openFinanceSection,
       openSettings,
       payBill,
       profiles,

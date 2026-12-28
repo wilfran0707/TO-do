@@ -1,5 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+
+let openModalCount = 0;
+
+export function acquireModalOpenLock(): () => void {
+  openModalCount += 1;
+  document.body.classList.add('flujo-modal-open');
+  return () => {
+    openModalCount = Math.max(0, openModalCount - 1);
+    if (openModalCount === 0) {
+      document.body.classList.remove('flujo-modal-open');
+    }
+  };
+}
 
 interface BottomSheetProps {
   open: boolean;
@@ -14,7 +28,8 @@ interface BottomSheetProps {
 }
 
 /**
- * Mobile-safe BottomSheet:
+ * Mobile-safe BottomSheet rendered into document.body via Portal:
+ * - Hides the floating Quick Capture dock while any modal is open (`body.flujo-modal-open`).
  * - Tracks window.visualViewport height so the sheet shrinks cleanly above the phone keyboard.
  * - Guards backdrop clicks with pointerDown so scroll/drag gestures never accidentally dismiss.
  * - Locks body scrolling while open and uses overscroll-contain inside its scrollable body.
@@ -28,7 +43,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   footer,
   children,
   ariaLabel,
-  zIndexClass = 'z-50',
+  zIndexClass = 'z-[60]',
 }) => {
   const pointerDownOnBackdrop = useRef(false);
   const [maxHeightPx, setMaxHeightPx] = useState<number | null>(null);
@@ -36,6 +51,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   useEffect(() => {
     if (!open) return;
 
+    const releaseModalLock = acquireModalOpenLock();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
@@ -55,6 +71,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     window.addEventListener('keydown', onKey);
 
     return () => {
+      releaseModalLock();
       document.body.style.overflow = prevOverflow;
       vv?.removeEventListener('resize', updateViewportHeight);
       window.removeEventListener('resize', updateViewportHeight);
@@ -64,7 +81,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
 
   if (!open) return null;
 
-  return (
+  const content = (
     <div
       className={`fixed inset-0 ${zIndexClass} bg-black/45 backdrop-blur-[2px] flex items-end justify-center animate-fade-in`}
       onPointerDown={(e) => {
@@ -118,4 +135,6 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };

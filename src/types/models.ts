@@ -9,14 +9,10 @@ export type AccentPalette =
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type StartScreen = 'inbox' | 'tasks' | 'finance' | 'calendar';
 export type MainTab = 'tasks' | 'finance' | 'calendar';
-export type FinanceSubTab =
-  | 'resumen'
-  | 'balance'
-  | 'me_deben'
-  | 'yo_debo'
-  | 'pagos'
-  | 'deseos'
-  | 'metas';
+export type FinanceSubTab = 'resumen' | 'gastos' | 'deudas' | 'metas';
+export type GastosSubTab = 'fijos' | 'variables' | 'comprobantes';
+export type MetasSubTab = 'metas' | 'deseos';
+export type ExpenseKind = 'fixed' | 'variable';
 export type CurrencyCode = 'COP' | 'MXN' | 'USD' | 'EUR' | 'PEN';
 export type UrgencyLevel = 'normal' | 'high';
 export type PriorityLevel = 'low' | 'medium' | 'high';
@@ -101,6 +97,7 @@ export interface FinanceTransaction {
   id: string;
   profileId: string;
   type: TransactionType;
+  expenseKind?: ExpenseKind;
   title: string;
   amount: number;
   date: string; // YYYY-MM-DD

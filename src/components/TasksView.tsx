@@ -27,10 +27,10 @@ import {
   todayISO,
 } from '../utils/dates';
 import { formatMoney } from '../utils/currency';
-import { formatBytes } from '../utils/imageCompression';
 import { parseDecimalInput, sanitizeDecimalInput } from '../utils/numericInput';
 import type { BillItem, TaskItem, UrgencyLevel } from '../types/models';
 import { BottomSheet } from './BottomSheet';
+import { ReceiptPicker } from './ReceiptPicker';
 
 export const TasksView: React.FC = () => {
   const {
@@ -48,7 +48,7 @@ export const TasksView: React.FC = () => {
     unconfirmedItems,
     setReviewOpen,
     setActiveTab,
-    openFinanceSubTab,
+    openFinanceSection,
   } = useApp();
 
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -210,8 +210,19 @@ export const TasksView: React.FC = () => {
         </button>
       )}
 
-      {/* Filter pills */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+      {/* Filter pills — Todas primero, luego Hoy sí o sí, luego categorías con margen derecho */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 pb-0.5">
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('all')}
+          className={`min-h-[38px] px-3.5 rounded-full border text-xs font-medium shrink-0 transition ${
+            categoryFilter === 'all'
+              ? 'bg-accent-soft border-[var(--accent)] font-semibold'
+              : 'border-app text-muted bg-[var(--card)]'
+          }`}
+        >
+          Todas
+        </button>
         <button
           type="button"
           onClick={() => setUrgencyFilter((prev) => (prev === 'high' ? 'all' : 'high'))}
@@ -223,17 +234,6 @@ export const TasksView: React.FC = () => {
         >
           <Flame className="w-3.5 h-3.5" />
           Hoy sí o sí
-        </button>
-        <button
-          type="button"
-          onClick={() => setCategoryFilter('all')}
-          className={`min-h-[38px] px-3.5 rounded-full border text-xs font-medium shrink-0 transition ${
-            categoryFilter === 'all'
-              ? 'bg-accent-soft border-[var(--accent)] font-semibold'
-              : 'border-app text-muted bg-[var(--card)]'
-          }`}
-        >
-          Todas
         </button>
         {activeProfile.taskCategories.map((cat) => (
           <button
@@ -250,6 +250,7 @@ export const TasksView: React.FC = () => {
             {cat.name}
           </button>
         ))}
+        <span className="w-2 shrink-0" aria-hidden="true" />
       </div>
 
       {/* Unified Today Feed: Bills due today/overdue + Today events + Today tasks */}
@@ -259,12 +260,12 @@ export const TasksView: React.FC = () => {
             <p className="text-2xl mb-1.5">🌤️</p>
             <p className="text-sm font-semibold">Día despejado</p>
             <p className="text-xs text-subtle mt-1">
-              No hay tareas, recibos ni citas para hoy con este filtro.
+              No hay tareas, gastos fijos ni citas para hoy con este filtro.
             </p>
           </div>
         ) : (
           <>
-            {/* Due / overdue bills for today */}
+            {/* Due / overdue fixed expenses for today */}
             {visibleBills.map(({ bill, daysOverdue, statusLabel }) => (
               <div
                 key={`today-bill-${bill.id}`}
@@ -276,7 +277,7 @@ export const TasksView: React.FC = () => {
                     <div className="flex items-center gap-1.5 flex-wrap mb-1">
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
                         <Receipt className="w-3 h-3" />
-                        Recibo
+                        Gasto fijo
                       </span>
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
@@ -369,7 +370,11 @@ export const TasksView: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      onClick={() => openFinanceSubTab(isOwedToMe ? 'me_deben' : 'yo_debo')}
+                      onClick={() =>
+                        openFinanceSection('deudas', {
+                          debt: isOwedToMe ? 'owed_to_me' : 'i_owe',
+                        })
+                      }
                       className="min-h-[40px] px-3 rounded-xl border border-app text-xs font-semibold text-accent shrink-0"
                     >
                       Ver
@@ -581,7 +586,7 @@ export const TasksView: React.FC = () => {
                   const badge =
                     item.kind === 'bill'
                       ? {
-                          label: 'Recibo',
+                          label: 'Gasto fijo',
                           cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200',
                         }
                       : item.kind === 'debt'
@@ -612,11 +617,12 @@ export const TasksView: React.FC = () => {
                         type="button"
                         onClick={() => {
                           if (item.kind === 'task' && item.task) openEditSheet(item.task);
-                          else if (item.kind === 'bill') setActiveTab('finance');
+                          else if (item.kind === 'bill')
+                            openFinanceSection('gastos', { gastos: 'fijos' });
                           else if (item.kind === 'debt')
-                            openFinanceSubTab(
-                              item.debtDirection === 'owed_to_me' ? 'me_deben' : 'yo_debo'
-                            );
+                            openFinanceSection('deudas', {
+                              debt: item.debtDirection === 'owed_to_me' ? 'owed_to_me' : 'i_owe',
+                            });
                           else setActiveTab('calendar');
                         }}
                         className="min-w-0 flex-1 text-left py-0.5"
@@ -831,26 +837,10 @@ export const TasksView: React.FC = () => {
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-muted mb-1.5">
-              Comprobante (opcional, se comprime solo)
-            </label>
-            <label className="w-full min-h-[68px] rounded-2xl border-2 border-dashed border-app bg-[var(--card)] flex flex-col items-center justify-center gap-1 cursor-pointer hover:border-[var(--accent)] transition px-3 py-3">
-              <Camera className="w-5 h-5 text-accent" />
-              <span className="text-xs font-medium text-muted text-center">
-                {payReceiptFile
-                  ? `${payReceiptFile.name} (${formatBytes(payReceiptFile.size)})`
-                  : 'Tomar foto o elegir imagen'}
-              </span>
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={(e) => setPayReceiptFile(e.target.files?.[0] ?? null)}
-                className="sr-only"
-              />
-            </label>
-          </div>
+          <ReceiptPicker
+            file={payReceiptFile}
+            onChange={setPayReceiptFile}
+          />
         </form>
       </BottomSheet>
     </div>

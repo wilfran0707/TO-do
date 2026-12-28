@@ -83,6 +83,9 @@ export const ProfileSettingsModal: React.FC = () => {
   const [newCatName, setNewCatName] = useState('');
   const [newCatEmoji, setNewCatEmoji] = useState('🏷️');
   const [newCatKeywords, setNewCatKeywords] = useState('');
+  const [showNtfyAdvanced, setShowNtfyAdvanced] = useState(
+    Boolean(activeProfile?.notifications?.ntfyTopic)
+  );
 
   // Backup password
   const [backupPassphrase, setBackupPassphrase] = useState('');
@@ -599,7 +602,7 @@ export const ProfileSettingsModal: React.FC = () => {
                 </div>
 
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <span className="text-xs font-medium">Recibos que vencen hoy o mañana</span>
+                  <span className="text-xs font-medium">Gastos fijos que vencen hoy o mañana</span>
                   <input
                     type="checkbox"
                     checked={notifPrefs.notifyBillsDue}
@@ -637,81 +640,92 @@ export const ProfileSettingsModal: React.FC = () => {
                 </label>
               </div>
 
-              {/* Opt-in real closed-app push via ntfy.sh */}
-              <div className="app-card rounded-2xl p-4 space-y-3">
-                <div>
-                  <p className="text-xs font-bold flex items-center gap-1.5">
-                    <Send className="w-4 h-4 text-accent" />
-                    Alertas con la app cerrada (ntfy gratis)
-                  </p>
-                  <p className="text-[11px] text-subtle mt-1 leading-relaxed">
-                    Como GitHub Pages no tiene servidor propio, para que tu celular suene
-                    exacto incluso con Flujo <strong>completamente cerrada</strong>:
-                    instala la app gratuita <strong>ntfy</strong> en iPhone/Android, suscríbete
-                    a un nombre de canal secreto y pégalo aquí.
-                  </p>
-                </div>
+              {/* Opt-in collapsible closed-app alerts (ntfy) in plain language */}
+              <div className="app-card rounded-2xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowNtfyAdvanced((prev) => !prev)}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="text-xs font-bold flex items-center gap-1.5">
+                    <Send className="w-4 h-4 text-accent shrink-0" />
+                    Opcional: alertas con la app cerrada
+                  </span>
+                  <span className="text-[11px] font-semibold text-accent shrink-0">
+                    {showNtfyAdvanced ? 'Ocultar' : 'Configurar'}
+                  </span>
+                </button>
 
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={ntfyTopicDraft}
-                    onChange={(e) => setNtfyTopicDraft(e.target.value)}
-                    placeholder="Ej. flujo-ana-9482k"
-                    aria-label="Canal privado ntfy"
-                    className="flex-1 min-h-[44px] px-3 rounded-xl border border-app bg-transparent text-sm"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const clean = sanitizeNtfyTopic(ntfyTopicDraft);
-                      setNtfyTopicDraft(clean);
-                      void updateNotificationPrefs({ ntfyTopic: clean });
-                      showToast(clean ? 'Canal ntfy guardado' : 'Canal ntfy quitado', 'success');
-                    }}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-accent text-xs font-semibold shrink-0"
-                  >
-                    Guardar
-                  </button>
-                </div>
+                {showNtfyAdvanced && (
+                  <div className="px-4 pb-4 pt-1 border-t border-app space-y-3">
+                    <p className="text-[11px] text-subtle leading-relaxed">
+                      Si quieres que tu celular vibre incluso con Flujo cerrada, instala la app
+                      gratuita <strong>ntfy</strong> en tu teléfono, crea un canal con un nombre
+                      secreto y pégalo aquí.
+                    </p>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={ntfyBusy}
-                    onClick={async () => {
-                      setNtfyBusy(true);
-                      try {
-                        await sendTestNtfyPush(ntfyTopicDraft);
-                      } finally {
-                        setNtfyBusy(false);
-                      }
-                    }}
-                    className="min-h-[42px] rounded-xl border border-app text-xs font-semibold disabled:opacity-50"
-                  >
-                    Probar push
-                  </button>
-                  <button
-                    type="button"
-                    disabled={ntfyBusy}
-                    onClick={async () => {
-                      setNtfyBusy(true);
-                      try {
-                        await scheduleNtfyForUpcoming(ntfyTopicDraft);
-                      } finally {
-                        setNtfyBusy(false);
-                      }
-                    }}
-                    className="min-h-[42px] rounded-xl bg-accent-soft border text-xs font-semibold disabled:opacity-50"
-                  >
-                    Programar 72 h
-                  </button>
-                </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={ntfyTopicDraft}
+                        onChange={(e) => setNtfyTopicDraft(e.target.value)}
+                        placeholder="Ej. flujo-ana-9482k"
+                        aria-label="Canal privado ntfy"
+                        className="flex-1 min-h-[44px] px-3 rounded-xl border border-app bg-transparent text-base"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = sanitizeNtfyTopic(ntfyTopicDraft);
+                          setNtfyTopicDraft(clean);
+                          void updateNotificationPrefs({ ntfyTopic: clean });
+                          showToast(clean ? 'Canal guardado' : 'Canal quitado', 'success');
+                        }}
+                        className="min-h-[44px] px-3.5 rounded-xl bg-accent text-xs font-semibold shrink-0"
+                      >
+                        Guardar
+                      </button>
+                    </div>
 
-                <p className="text-[10px] text-subtle leading-snug">
-                  Usa un nombre largo y privado (no compartible). Solo se envían tus títulos de
-                  recordatorio a ntfy.sh cuando usas este canal opcional.
-                </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={ntfyBusy}
+                        onClick={async () => {
+                          setNtfyBusy(true);
+                          try {
+                            await sendTestNtfyPush(ntfyTopicDraft);
+                          } finally {
+                            setNtfyBusy(false);
+                          }
+                        }}
+                        className="min-h-[42px] rounded-xl border border-app text-xs font-semibold disabled:opacity-50"
+                      >
+                        Enviar prueba
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ntfyBusy}
+                        onClick={async () => {
+                          setNtfyBusy(true);
+                          try {
+                            await scheduleNtfyForUpcoming(ntfyTopicDraft);
+                          } finally {
+                            setNtfyBusy(false);
+                          }
+                        }}
+                        className="min-h-[42px] rounded-xl bg-accent-soft border text-xs font-semibold disabled:opacity-50"
+                      >
+                        Programar 72 h
+                      </button>
+                    </div>
+
+                    <p className="text-[10px] text-subtle leading-snug">
+                      Elige un nombre largo que solo tú conozcas. Solo enviamos el título del
+                      recordatorio cuando usas esta opción.
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -808,20 +822,9 @@ export const ProfileSettingsModal: React.FC = () => {
                   Memoria local del navegador
                 </p>
                 {storageInfo ? (
-                  <>
-                    <p className="text-[11px] text-muted tabular-nums">
-                      Usado: <strong>{formatBytes(storageInfo.usage)}</strong>
-                      {storageInfo.quota > 0 ? ` de ${formatBytes(storageInfo.quota)}` : ''}
-                    </p>
-                    <div className="h-2 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[var(--accent)]"
-                        style={{
-                          width: `${Math.min(100, Math.max(2, (storageInfo.usage / Math.max(1, storageInfo.quota)) * 100))}%`,
-                        }}
-                      />
-                    </div>
-                  </>
+                  <p className="text-xs text-muted tabular-nums">
+                    <strong>{formatBytes(storageInfo.usage)}</strong> usados en este dispositivo
+                  </p>
                 ) : (
                   <p className="text-[11px] text-subtle">Estimación no disponible en este navegador.</p>
                 )}

@@ -43,7 +43,7 @@ export const CalendarView: React.FC = () => {
     addEvent,
     deleteEvent,
     toggleCalendarLayer,
-    openFinanceSubTab,
+    openFinanceSection,
   } = useApp();
 
   const today = todayISO();
@@ -212,7 +212,7 @@ export const CalendarView: React.FC = () => {
           }`}
         >
           <span className="w-2 h-2 rounded-full bg-amber-500" />
-          Recibos
+          Gastos fijos
         </button>
         <button
           type="button"
@@ -405,7 +405,7 @@ export const CalendarView: React.FC = () => {
                   <div className="min-w-0">
                     <p className="text-xs font-semibold truncate">{bill.title}</p>
                     <p className="text-[11px] text-subtle tabular-nums">
-                      Recibo · {bill.status === 'paid' ? 'Pagado' : 'Pendiente'} ·{' '}
+                      Gasto fijo · {bill.status === 'paid' ? 'Pagado' : 'Pendiente'} ·{' '}
                       {formatMoney(
                         bill.status === 'paid'
                           ? bill.paidAmount ?? bill.expectedAmount
@@ -464,7 +464,11 @@ export const CalendarView: React.FC = () => {
                 >
                   <button
                     type="button"
-                    onClick={() => openFinanceSubTab(isOwedToMe ? 'me_deben' : 'yo_debo')}
+                    onClick={() =>
+                      openFinanceSection('deudas', {
+                        debt: isOwedToMe ? 'owed_to_me' : 'i_owe',
+                      })
+                    }
                     className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                   >
                     <span

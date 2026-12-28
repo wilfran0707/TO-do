@@ -350,7 +350,14 @@ export const DebtsPanel: React.FC<{ direction: DebtDirection }> = ({ direction }
           )}
           {summary.paidCount > 0 && (
             <span className="px-2.5 py-1 rounded-full bg-white/15">
-              {summary.paidCount} {summary.paidCount === 1 ? 'saldada' : 'saldadas'}
+              {summary.paidCount}{' '}
+              {isOwedToMe
+                ? summary.paidCount === 1
+                  ? 'saldado'
+                  : 'saldados'
+                : summary.paidCount === 1
+                  ? 'saldada'
+                  : 'saldadas'}
             </span>
           )}
         </div>
@@ -438,22 +445,22 @@ export const DebtsPanel: React.FC<{ direction: DebtDirection }> = ({ direction }
           </select>
         </div>
 
-        {/* Status Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        {/* Status Filter Pills — generous right padding so the last chip is never clipped */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-0.5">
           {(
             [
               { id: 'all', label: 'Todas' },
-              { id: 'pending', label: 'Pendiente' },
-              { id: 'partial', label: 'Abonada' },
-              { id: 'overdue', label: 'Vencida' },
-              { id: 'paid', label: 'Pagada' },
+              { id: 'pending', label: 'Pendientes' },
+              { id: 'partial', label: 'Abonadas' },
+              { id: 'overdue', label: 'Vencidas' },
+              { id: 'paid', label: 'Pagadas' },
             ] as const
           ).map((st) => (
             <button
               key={st.id}
               type="button"
               onClick={() => setStatusFilter(st.id)}
-              className={`min-h-[36px] px-2.5 rounded-full border text-xs font-medium shrink-0 transition ${
+              className={`min-h-[36px] px-3 rounded-full border text-xs font-medium shrink-0 transition ${
                 statusFilter === st.id
                   ? 'bg-accent-soft border-[var(--accent)] font-semibold'
                   : 'border-app bg-[var(--card)] text-muted'
@@ -462,6 +469,7 @@ export const DebtsPanel: React.FC<{ direction: DebtDirection }> = ({ direction }
               {st.label}
             </button>
           ))}
+          <span className="w-2 shrink-0" aria-hidden="true" />
         </div>
 
         {/* Priority Filter Pills for "Yo debo" */}
@@ -579,7 +587,10 @@ export const DebtsPanel: React.FC<{ direction: DebtDirection }> = ({ direction }
                               : 'font-medium text-accent'
                           }
                         >
-                          · {debt.cutoffDay && !debt.dueDate ? `Corte día ${debt.cutoffDay}` : 'Fecha límite'}:{' '}
+                          ·{' '}
+                          {debt.cutoffDay && !debt.dueDate
+                            ? `Corte día ${debt.cutoffDay} · próximo:`
+                            : 'Fecha límite:'}{' '}
                           {formatDateShortES(metrics.effectiveDueDate, today)}
                         </span>
                       )}
@@ -633,7 +644,9 @@ export const DebtsPanel: React.FC<{ direction: DebtDirection }> = ({ direction }
                         <span className="font-semibold text-[var(--text)]">
                           {metrics.installmentsPaid} de {debt.totalInstallments} cuotas
                           {metrics.installmentsRemaining > 0
-                            ? ` · faltan ${metrics.installmentsRemaining}`
+                            ? metrics.installmentsRemaining === 1
+                              ? ' · falta 1'
+                              : ` · faltan ${metrics.installmentsRemaining}`
                             : ''}
                         </span>
                       )}

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { computeFinanceBalance, computeMonthlyFinanceSummary } from '../financeCalc';
+import {
+  classifyTransactionBadge,
+  computeFinanceBalance,
+  computeMonthlyFinanceSummary,
+} from '../financeCalc';
 import { DEFAULT_EXPENSE_CATEGORIES } from '../../data/defaults';
 import type { BillItem, FinanceTransaction, SavingsGoal } from '../../types/models';
 
@@ -323,5 +327,119 @@ describe('financeCalc', () => {
     );
     expect(tightRep.netProjectedBalance).toBe(100_000);
     expect(tightRep.status).toBe('tight');
+  });
+
+  it('separates fixed expenses, variable expenses, loans granted, debt payments, and income sources', () => {
+    const txs: FinanceTransaction[] = [
+      {
+        id: 'i-salary',
+        profileId: 'p1',
+        type: 'income',
+        title: 'Sueldo',
+        amount: 2_000_000,
+        date: '2026-12-01',
+        monthKey: '2026-12',
+        categoryId: 'ingresos',
+        needsConfirmation: false,
+        createdAt: '2026-12-01',
+      },
+      {
+        id: 'i-repay',
+        profileId: 'p1',
+        type: 'income',
+        title: 'Abono de Sofía',
+        amount: 50_000,
+        date: '2026-12-05',
+        monthKey: '2026-12',
+        categoryId: 'ingresos',
+        linkedDebtId: 'd1',
+        linkedDebtPaymentId: 'dp1',
+        needsConfirmation: false,
+        createdAt: '2026-12-05',
+      },
+      {
+        id: 'i-loan',
+        profileId: 'p1',
+        type: 'income',
+        title: 'Préstamo recibido: Banco',
+        amount: 300_000,
+        date: '2026-12-06',
+        monthKey: '2026-12',
+        categoryId: 'ingresos',
+        linkedDebtId: 'd2',
+        needsConfirmation: false,
+        createdAt: '2026-12-06',
+      },
+      {
+        id: 'e-fixed',
+        profileId: 'p1',
+        type: 'expense',
+        expenseKind: 'fixed',
+        title: 'Pago gasto fijo: Internet',
+        amount: 100_000,
+        date: '2026-12-04',
+        monthKey: '2026-12',
+        categoryId: 'servicios',
+        linkedBillId: 'b1',
+        needsConfirmation: false,
+        createdAt: '2026-12-04',
+      },
+      {
+        id: 'e-var',
+        profileId: 'p1',
+        type: 'expense',
+        expenseKind: 'variable',
+        title: 'Ropa',
+        amount: 80_000,
+        date: '2026-12-08',
+        monthKey: '2026-12',
+        categoryId: 'otros_fin',
+        needsConfirmation: false,
+        createdAt: '2026-12-08',
+      },
+      {
+        id: 'e-loan',
+        profileId: 'p1',
+        type: 'expense',
+        title: 'Préstamo a Hernán',
+        amount: 120_000,
+        date: '2026-12-09',
+        monthKey: '2026-12',
+        categoryId: 'deudas',
+        linkedDebtId: 'd3',
+        needsConfirmation: false,
+        createdAt: '2026-12-09',
+      },
+      {
+        id: 'e-debt-pay',
+        profileId: 'p1',
+        type: 'expense',
+        title: 'Abono a Carlos',
+        amount: 40_000,
+        date: '2026-12-10',
+        monthKey: '2026-12',
+        categoryId: 'deudas',
+        linkedDebtId: 'd4',
+        linkedDebtPaymentId: 'dp2',
+        needsConfirmation: false,
+        createdAt: '2026-12-10',
+      },
+    ];
+
+    const rep = computeFinanceBalance('month', '2026-12', txs, [], DEFAULT_EXPENSE_CATEGORIES);
+    expect(rep.fixedExpensesPaid).toBe(100_000);
+    expect(rep.variableExpensesPaid).toBe(80_000);
+    expect(rep.realExpensesPaid).toBe(180_000);
+    expect(rep.loansGrantedTotal).toBe(120_000);
+    expect(rep.debtPaymentsOutTotal).toBe(40_000);
+    expect(rep.realExpenseBreakdown.map((c) => c.categoryId)).toEqual(['servicios', 'otros_fin']);
+    expect(rep.incomeSources.regularIncomeTotal).toBe(2_000_000);
+    expect(rep.incomeSources.debtRepaymentsInTotal).toBe(50_000);
+    expect(rep.incomeSources.loansReceivedTotal).toBe(300_000);
+
+    expect(classifyTransactionBadge(txs[1]).label).toBe('Abono recibido');
+    expect(classifyTransactionBadge(txs[2]).label).toBe('Préstamo recibido');
+    expect(classifyTransactionBadge(txs[5]).label).toBe('Préstamo otorgado');
+    expect(classifyTransactionBadge(txs[6]).label).toBe('Abono a deuda');
   });
 });
